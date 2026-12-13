@@ -5,10 +5,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::program::config::ProgramConfig;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use croner::Cron;
 use std::collections::HashMap;
 use std::time::Duration;
+
+/// Upper bound on how long the scheduler sleeps between two wall-clock checks.
+///
+/// Keeps cron firing correctly across suspend/resume and system clock jumps
+/// (the `Instant` used by `tokio::time::sleep_until` is monotonic and does not
+/// follow the wall clock).
+const MAX_CRON_WAKE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// An actionable trigger produced when a scheduled cron expression fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +71,26 @@ pub struct CronEntry {
     pub is_stop: bool,
     pub expression: String,
     pub cron: Cron,
+    /// Next fire time, stored in UTC for absolute comparison. The *wall-clock*
+    /// interpretation of the expression happens in the local time zone, see
+    /// [`next_run_utc`].
     pub next_run: DateTime<Utc>,
+}
+
+/// Computes the next occurrence of `cron` strictly after `from_utc`, interpreting
+/// the expression in the **daemon's local time zone** (system cron / Windows Task
+/// Scheduler semantics) and returning the result as UTC.
+///
+/// `croner` resolves patterns against the civil (wall-clock) fields of whatever
+/// `DateTime<Tz>` it is handed, and resolves them back through that same time
+/// zone. Feeding it a `DateTime<Utc>` therefore evaluates `0 5 * * 0` at 05:00
+/// **UTC** — 13:00 in UTC+8 — instead of 05:00 local. Converting to `Local`
+/// first (and back to UTC afterwards) keeps comparisons absolute while matching
+/// what the operator wrote in the config file.
+fn next_run_utc(cron: &Cron, from_utc: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    cron.find_next_occurrence(&from_utc.with_timezone(&Local), false)
+        .ok()
+        .map(|next| next.with_timezone(&Utc))
 }
 
 /// In-memory table managing active cron schedules for supervised programs.
@@ -81,6 +107,10 @@ impl CronTable {
     }
 
     /// Constructs a CronTable from resolved program configurations at initialization or reload.
+    ///
+    /// `cron` / `cron_stop` expressions are evaluated in the daemon's local time
+    /// zone. Entries whose expression can never match (e.g. `0 0 30 2 *`) or
+    /// whose next occurrence cannot be resolved are skipped.
     pub fn from_configs(configs: &HashMap<String, ProgramConfig>) -> Self {
         let mut table = Self::new();
         let now = Utc::now();
@@ -88,7 +118,7 @@ impl CronTable {
         for (name, cfg) in configs {
             if let Some(ref expr) = cfg.cron
                 && let Ok(cron) = expr.parse::<Cron>()
-                && let Ok(next_run) = cron.find_next_occurrence(&now, false)
+                && let Some(next_run) = next_run_utc(&cron, now)
             {
                 table.entries.push(CronEntry {
                     name: name.clone(),
@@ -102,7 +132,7 @@ impl CronTable {
 
             if let Some(ref expr) = cfg.cron_stop
                 && let Ok(cron) = expr.parse::<Cron>()
-                && let Ok(next_run) = cron.find_next_occurrence(&now, false)
+                && let Some(next_run) = next_run_utc(&cron, now)
             {
                 table.entries.push(CronEntry {
                     name: name.clone(),
@@ -119,13 +149,17 @@ impl CronTable {
     }
 
     /// Returns the next scheduled run time for the specified program as an RFC 3339 string.
+    ///
+    /// The timestamp carries the daemon's local UTC offset (e.g.
+    /// `2026-12-20T05:00:00+08:00`) so that clients render the same wall-clock
+    /// time the expression was written for.
     pub fn get_next_run(&self, program_name: &str) -> Option<String> {
         self.entries
             .iter()
             .filter(|e| e.name == program_name && !e.is_stop)
             .map(|e| e.next_run)
             .min()
-            .map(|dt| dt.to_rfc3339())
+            .map(|dt| dt.with_timezone(&Local).to_rfc3339())
     }
 
     /// Returns the start cron expression for the specified program.
@@ -137,25 +171,37 @@ impl CronTable {
     }
 
     /// Calculates the earliest `tokio::time::Instant` when any cron job will become due.
+    ///
+    /// The returned deadline is clamped to [`MAX_CRON_WAKE_INTERVAL`] so the
+    /// scheduler re-checks the wall clock at least once a minute. `Instant` is
+    /// monotonic and therefore unaffected by wall-clock jumps (NTP correction,
+    /// suspend/resume): without the clamp a single large backwards jump would
+    /// delay every subsequent job by the size of the jump.
     pub fn earliest_deadline(&self) -> Option<tokio::time::Instant> {
         let earliest_dt = self.entries.iter().map(|e| e.next_run).min()?;
         let now_dt = Utc::now();
 
-        if earliest_dt <= now_dt {
-            Some(tokio::time::Instant::now())
+        let dur = if earliest_dt <= now_dt {
+            Duration::from_millis(0)
         } else {
-            let dur = (earliest_dt - now_dt)
+            (earliest_dt - now_dt)
                 .to_std()
-                .unwrap_or(Duration::from_millis(10));
-            Some(tokio::time::Instant::now() + dur)
-        }
+                .unwrap_or(Duration::from_millis(10))
+        };
+
+        Some(tokio::time::Instant::now() + dur.min(MAX_CRON_WAKE_INTERVAL))
     }
 
     /// Pops and returns all actions that are due at or before `now`, advancing their next run time.
+    ///
+    /// Entries whose next occurrence can no longer be resolved are dropped, so a
+    /// stale `next_run` in the past can never turn [`Self::earliest_deadline`]
+    /// into a busy loop.
     pub fn pop_due_actions(&mut self, now: DateTime<Utc>) -> Vec<CronAction> {
         let mut actions = Vec::new();
+        let mut exhausted: Vec<usize> = Vec::new();
 
-        for entry in &mut self.entries {
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
             if entry.next_run <= now {
                 if entry.is_stop {
                     actions.push(CronAction::Stop {
@@ -171,10 +217,15 @@ impl CronTable {
                     });
                 }
 
-                if let Ok(next) = entry.cron.find_next_occurrence(&now, false) {
-                    entry.next_run = next;
+                match next_run_utc(&entry.cron, now) {
+                    Some(next) => entry.next_run = next,
+                    None => exhausted.push(idx),
                 }
             }
+        }
+
+        for idx in exhausted.into_iter().rev() {
+            self.entries.remove(idx);
         }
 
         actions
@@ -225,5 +276,54 @@ mod tests {
 
         // After pop, next_run should be advanced further into the future
         assert!(table.entries[0].next_run > future_time);
+    }
+
+    /// Cron expressions must be evaluated against the daemon's *local* wall
+    /// clock, not UTC. Regression test for `0 5 * * 0` firing at 05:00 UTC
+    /// (= 13:00 in UTC+8) instead of 05:00 local on Sunday.
+    #[test]
+    fn test_cron_expression_uses_local_time_zone() {
+        use chrono::{Datelike, Timelike};
+
+        let mut configs = HashMap::new();
+        let mut cfg = ProgramConfig::new("weekly_backup", "echo 1");
+        cfg.cron = Some("0 5 * * 0".to_string());
+        configs.insert("weekly_backup".to_string(), cfg);
+
+        let table = CronTable::from_configs(&configs);
+        assert_eq!(table.len(), 1);
+
+        let local = table.entries[0].next_run.with_timezone(&Local);
+        assert_eq!(local.hour(), 5, "must fire at 05:00 local, got {}", local);
+        assert_eq!(local.minute(), 0);
+        assert_eq!(local.second(), 0);
+        assert_eq!(local.weekday(), chrono::Weekday::Sun);
+
+        // Stored value is the same instant, just in UTC.
+        assert_eq!(table.entries[0].next_run, local.with_timezone(&Utc));
+
+        // In a non-UTC zone the UTC hour must differ from the local hour; this
+        // is exactly the discrepancy that made weekly jobs fire 8 hours late.
+        if local.offset().local_minus_utc() != 0 {
+            assert_ne!(table.entries[0].next_run.hour(), 5);
+        }
+
+        // The reported string carries the local offset, so UIs render local time.
+        let reported = table.get_next_run("weekly_backup").unwrap();
+        assert_eq!(reported, local.to_rfc3339());
+    }
+
+    /// A pattern that can never match must not be registered (otherwise a stale
+    /// `next_run` would make the scheduler spin).
+    #[test]
+    fn test_cron_never_matching_pattern_is_skipped() {
+        let mut configs = HashMap::new();
+        let mut cfg = ProgramConfig::new("impossible", "echo 1");
+        cfg.cron = Some("0 0 30 2 *".to_string());
+        configs.insert("impossible".to_string(), cfg);
+
+        let table = CronTable::from_configs(&configs);
+        assert!(table.is_empty());
+        assert!(table.earliest_deadline().is_none());
     }
 }

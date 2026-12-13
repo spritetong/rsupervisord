@@ -334,7 +334,9 @@ programs:
     autostart: false
     autorestart: unexpected
 
-    # Cron schedule for start: standard 5-part POSIX crontab (e.g. 02:00 every day)
+    # Cron schedule for start: standard 5-part POSIX crontab (e.g. 02:00 every day).
+    # Expressions are evaluated in the daemon's LOCAL time zone (system-cron
+    # semantics), never in UTC.
     cron: "0 2 * * *"
     # Optional cron schedule to automatically stop if still running (e.g. at 04:00)
     cron_stop: "0 4 * * *"

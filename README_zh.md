@@ -719,8 +719,8 @@ event_listeners:
   - **`health_check.failure_threshold`** (*整型*, 默认: `3`): 连续失败触发自动重启的判定阈值。
   - **`health_check.initial_delay_secs`** (*整型*, 默认: `0`): 进程就绪后首次探测的静默等待时间。
 - **定时任务与扩展生命周期**：
-  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。
-  - **`cron_stop`** (*Cron 表达式*, 别名 `stop_cron`): 强制停机 Cron 规则。
+  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按**守护进程本地时区**求值（与系统 cron 语义一致），不是 UTC。
+  - **`cron_stop`** (*Cron 表达式*, 别名 `stop_cron`): 强制停机 Cron 规则。时区语义与 `cron` 相同。
   - **`pre_start`** (*字符串*, 别名 `pre_start_hook`): 进程启动前执行的前置脚本命令。
   - **`pre_start_ignore_failure`** (*布尔值*, 默认: `false`): 前置脚本报错时是否忽略并继续启动业务程序。
   - **`pre_stop`** (*字符串*, 别名 `pre_stop_hook`): 进程停止前执行的收尾脚本命令（失败不会阻止停止）。

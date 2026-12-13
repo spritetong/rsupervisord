@@ -721,8 +721,8 @@ Every field is optional and only fills the matching field of a program that does
   - **`health_check.failure_threshold`** (*integer*, default: `3`): Consecutive failures before triggering process restart.
   - **`health_check.initial_delay_secs`** (*integer*, default: `0`): Quiet period after process enters `RUNNING` before first probe.
 - **Scheduling & Lifecycle Hooks**:
-  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`).
-  - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process.
+  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the **daemon's local time zone** (system-cron semantics), not UTC.
+  - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process. Same local-time-zone semantics as `cron`.
   - **`pre_start`** (*string*, alias `pre_start_hook`): Command executed before child process is spawned.
   - **`pre_start_ignore_failure`** (*boolean*, default: `false`): When true, failure of pre-start command does not block process startup.
   - **`pre_stop`** (*string*, alias `pre_stop_hook`): Command executed before stopping child process (a failure does not prevent the stop).
