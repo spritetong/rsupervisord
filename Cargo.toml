@@ -60,7 +60,6 @@ petgraph = "0.8"
 # Logging and tracing
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-shell-words = "1"
 which = "8"
 
 # CLI and formatting
@@ -73,14 +72,12 @@ axum = "0.8"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["cors", "trace"] }
 rust-embed = "8.13"
 mime_guess = "2.0"
 base64 = "0.23"
 sha1 = "0.11"
 getrandom = "0.4"
 strum = { version = "0.28.0", features = ["derive"] }
-derive_more = { version = "2.1.1", features = ["full"] }
 dashmap = "6.2.1"
 ahash = "0.8.12"
 smallvec = "1.16.4"
@@ -94,6 +91,8 @@ bytestring = { version = "1.5", features = ["serde"] }
 
 # Platform abstractions
 [target.'cfg(unix)'.dependencies]
+# Command-line splitting for the Unix `command` field (Windows uses CommandLineToArgvW).
+shell-words = "1"
 nix = { version = "0.31", features = [
     "process",
     "signal",
