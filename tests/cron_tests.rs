@@ -177,3 +177,99 @@ programs:
 
     manager.shutdown().await.expect("shutdown");
 }
+
+/// `cron_timezone` resolution order: program → program_defaults → server.
+/// Invalid values must fail at load time, not silently disable the schedule.
+#[test]
+fn test_cron_timezone_resolution_and_validation() {
+    let yaml = r#"
+server:
+  cron_timezone: "Asia/Shanghai"
+programs:
+  inherited:
+    command: "echo a"
+    cron: "0 5 * * 0"
+  overridden:
+    command: "echo b"
+    cron: "0 5 * * 0"
+    cron_timezone: "utc"
+"#;
+    let config = SupervisorConfig::from_yaml_str(yaml).expect("parse config");
+    let resolved = config.resolve_programs().expect("resolve programs");
+
+    assert_eq!(
+        resolved["inherited"].cron_timezone.unwrap().to_string(),
+        "Asia/Shanghai",
+        "program inherits server.cron_timezone"
+    );
+    assert_eq!(
+        resolved["overridden"].cron_timezone.unwrap().to_string(),
+        "utc",
+        "per-program cron_timezone wins over the server default"
+    );
+
+    // program_defaults sits between the program and the server default.
+    let yaml = r#"
+server:
+  cron_timezone: "UTC"
+program_defaults:
+  cron_timezone: "Europe/Berlin"
+programs:
+  via_defaults:
+    command: "echo c"
+    cron: "0 5 * * 0"
+"#;
+    let config = SupervisorConfig::from_yaml_str(yaml).expect("parse config");
+    let resolved = config.resolve_programs().expect("resolve programs");
+    assert_eq!(
+        resolved["via_defaults"].cron_timezone.unwrap().to_string(),
+        "Europe/Berlin",
+        "program_defaults overrides the server default"
+    );
+
+    // No cron_timezone anywhere keeps the implicit local-time behavior.
+    let yaml = r#"
+programs:
+  plain:
+    command: "echo d"
+    cron: "0 5 * * 0"
+"#;
+    let config = SupervisorConfig::from_yaml_str(yaml).expect("parse config");
+    let resolved = config.resolve_programs().expect("resolve programs");
+    assert!(
+        resolved["plain"].cron_timezone.is_none(),
+        "absent cron_timezone must stay None (local time)"
+    );
+
+    // Unknown zone: rejected at load time.
+    let yaml = r#"
+programs:
+  bad_zone:
+    command: "echo e"
+    cron: "0 5 * * 0"
+    cron_timezone: "Mars/Olympus"
+"#;
+    let err = SupervisorConfig::from_yaml_str(yaml)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unknown time zone"),
+        "expected unknown-time-zone error, got: {err}"
+    );
+
+    // Unknown zone on the server section is rejected too.
+    let yaml = r#"
+server:
+  cron_timezone: "Nowhere/Nothing"
+programs:
+  any:
+    command: "echo f"
+"#;
+    let err = SupervisorConfig::from_yaml_str(yaml)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("server.cron_timezone") && err.contains("unknown time zone"),
+        "expected server.cron_timezone error, got: {err}"
+    );
+}

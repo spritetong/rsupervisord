@@ -387,6 +387,11 @@ pub struct ProgramConfig {
     pub cron: Option<String>,
     #[serde(default)]
     pub cron_stop: Option<String>,
+    /// Time zone used to evaluate `cron` / `cron_stop`. `None` means the daemon's
+    /// local time zone; resolved from the program, then `program_defaults`, then
+    /// `server.cron_timezone` at load time.
+    #[serde(default)]
+    pub cron_timezone: Option<crate::config::CronZone>,
     #[serde(default)]
     pub pre_start: Option<String>,
     #[serde(default)]

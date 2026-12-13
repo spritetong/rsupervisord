@@ -4,6 +4,7 @@
 // Licensed under the Mozilla Public License 2.0.
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::config::CronZone;
 use crate::program::config::ProgramConfig;
 use chrono::{DateTime, Local, Utc};
 use croner::Cron;
@@ -71,26 +72,35 @@ pub struct CronEntry {
     pub is_stop: bool,
     pub expression: String,
     pub cron: Cron,
+    /// Time zone the expression is evaluated in.
+    pub zone: CronZone,
     /// Next fire time, stored in UTC for absolute comparison. The *wall-clock*
-    /// interpretation of the expression happens in the local time zone, see
+    /// interpretation of the expression happens in [`Self::zone`], see
     /// [`next_run_utc`].
     pub next_run: DateTime<Utc>,
 }
 
 /// Computes the next occurrence of `cron` strictly after `from_utc`, interpreting
-/// the expression in the **daemon's local time zone** (system cron / Windows Task
-/// Scheduler semantics) and returning the result as UTC.
+/// the expression in `zone` and returning the result as UTC.
 ///
 /// `croner` resolves patterns against the civil (wall-clock) fields of whatever
 /// `DateTime<Tz>` it is handed, and resolves them back through that same time
 /// zone. Feeding it a `DateTime<Utc>` therefore evaluates `0 5 * * 0` at 05:00
-/// **UTC** — 13:00 in UTC+8 — instead of 05:00 local. Converting to `Local`
-/// first (and back to UTC afterwards) keeps comparisons absolute while matching
-/// what the operator wrote in the config file.
-fn next_run_utc(cron: &Cron, from_utc: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    cron.find_next_occurrence(&from_utc.with_timezone(&Local), false)
-        .ok()
-        .map(|next| next.with_timezone(&Utc))
+/// **UTC** — 13:00 in UTC+8 — instead of 05:00 local. Converting to the target
+/// zone first (and back to UTC afterwards) keeps comparisons absolute while
+/// matching what the operator wrote in the config file.
+fn next_run_utc(cron: &Cron, zone: CronZone, from_utc: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    match zone {
+        CronZone::Local => cron
+            .find_next_occurrence(&from_utc.with_timezone(&Local), false)
+            .ok()
+            .map(|next| next.with_timezone(&Utc)),
+        CronZone::Utc => cron.find_next_occurrence(&from_utc, false).ok(),
+        CronZone::Named(tz) => cron
+            .find_next_occurrence(&from_utc.with_timezone(&tz), false)
+            .ok()
+            .map(|next| next.with_timezone(&Utc)),
+    }
 }
 
 /// In-memory table managing active cron schedules for supervised programs.
@@ -108,17 +118,21 @@ impl CronTable {
 
     /// Constructs a CronTable from resolved program configurations at initialization or reload.
     ///
-    /// `cron` / `cron_stop` expressions are evaluated in the daemon's local time
-    /// zone. Entries whose expression can never match (e.g. `0 0 30 2 *`) or
-    /// whose next occurrence cannot be resolved are skipped.
+    /// `cron` / `cron_stop` expressions are evaluated in the program's configured
+    /// time zone (see [`ProgramConfig::cron_timezone`]), defaulting to the
+    /// daemon's local time zone. Entries whose expression can never match
+    /// (e.g. `0 0 30 2 *`) or whose next occurrence cannot be resolved are
+    /// skipped.
     pub fn from_configs(configs: &HashMap<String, ProgramConfig>) -> Self {
         let mut table = Self::new();
         let now = Utc::now();
 
         for (name, cfg) in configs {
+            let zone = cfg.cron_timezone.unwrap_or_default();
+
             if let Some(ref expr) = cfg.cron
                 && let Ok(cron) = expr.parse::<Cron>()
-                && let Some(next_run) = next_run_utc(&cron, now)
+                && let Some(next_run) = next_run_utc(&cron, zone, now)
             {
                 table.entries.push(CronEntry {
                     name: name.clone(),
@@ -126,13 +140,14 @@ impl CronTable {
                     is_stop: false,
                     expression: expr.clone(),
                     cron,
+                    zone,
                     next_run,
                 });
             }
 
             if let Some(ref expr) = cfg.cron_stop
                 && let Ok(cron) = expr.parse::<Cron>()
-                && let Some(next_run) = next_run_utc(&cron, now)
+                && let Some(next_run) = next_run_utc(&cron, zone, now)
             {
                 table.entries.push(CronEntry {
                     name: name.clone(),
@@ -140,6 +155,7 @@ impl CronTable {
                     is_stop: true,
                     expression: expr.clone(),
                     cron,
+                    zone,
                     next_run,
                 });
             }
@@ -150,16 +166,15 @@ impl CronTable {
 
     /// Returns the next scheduled run time for the specified program as an RFC 3339 string.
     ///
-    /// The timestamp carries the daemon's local UTC offset (e.g.
-    /// `2026-12-20T05:00:00+08:00`) so that clients render the same wall-clock
-    /// time the expression was written for.
+    /// The timestamp is rendered in the program's `cron_timezone`, so it carries
+    /// that zone's offset (e.g. `2026-12-20T05:00:00+08:00`) and clients render
+    /// the same wall-clock time the expression was written for.
     pub fn get_next_run(&self, program_name: &str) -> Option<String> {
         self.entries
             .iter()
             .filter(|e| e.name == program_name && !e.is_stop)
-            .map(|e| e.next_run)
-            .min()
-            .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+            .min_by_key(|e| e.next_run)
+            .map(|e| e.zone.format_rfc3339(e.next_run))
     }
 
     /// Returns the start cron expression for the specified program.
@@ -217,7 +232,7 @@ impl CronTable {
                     });
                 }
 
-                match next_run_utc(&entry.cron, now) {
+                match next_run_utc(&entry.cron, entry.zone, now) {
                     Some(next) => entry.next_run = next,
                     None => exhausted.push(idx),
                 }
@@ -325,5 +340,59 @@ mod tests {
         let table = CronTable::from_configs(&configs);
         assert!(table.is_empty());
         assert!(table.earliest_deadline().is_none());
+    }
+
+    /// An explicit `cron_timezone` must win over the daemon's local zone: the
+    /// schedule is the same wall-clock time everywhere, so the instant differs.
+    #[test]
+    fn test_cron_expression_honours_explicit_timezone() {
+        use chrono::Timelike;
+
+        let mut configs = HashMap::new();
+        let mut cfg = ProgramConfig::new("weekly_backup", "echo 1");
+        cfg.cron = Some("0 5 * * 0".to_string());
+        cfg.cron_timezone = Some("Asia/Shanghai".parse().unwrap());
+        configs.insert("weekly_backup".to_string(), cfg);
+
+        let table = CronTable::from_configs(&configs);
+        let entry = &table.entries[0];
+        assert_eq!(entry.zone.name(), Some("Asia/Shanghai"));
+
+        // 05:00 Shanghai == 21:00 UTC the previous day (UTC+8, no DST).
+        let in_zone = entry.next_run.with_timezone(&chrono_tz::Asia::Shanghai);
+        assert_eq!(in_zone.hour(), 5, "must fire at 05:00 Shanghai");
+        assert_eq!(entry.next_run.hour(), 21, "05:00+08:00 is 21:00Z");
+        assert_eq!(
+            entry.next_run.date_naive().succ_opt(),
+            Some(in_zone.date_naive())
+        );
+
+        // Reported timestamp carries the configured zone's offset.
+        assert!(
+            table
+                .get_next_run("weekly_backup")
+                .unwrap()
+                .ends_with("+08:00"),
+            "next_cron_run must render in the configured zone"
+        );
+    }
+
+    /// `utc` pins the schedule regardless of where the daemon runs.
+    #[test]
+    fn test_cron_expression_utc_zone_is_host_independent() {
+        use chrono::Timelike;
+
+        let mut configs = HashMap::new();
+        let mut cfg = ProgramConfig::new("utc_job", "echo 1");
+        cfg.cron = Some("0 5 * * 0".to_string());
+        cfg.cron_timezone = Some(CronZone::Utc);
+        configs.insert("utc_job".to_string(), cfg);
+
+        let table = CronTable::from_configs(&configs);
+        assert_eq!(table.entries[0].next_run.hour(), 5);
+        assert!(
+            table.get_next_run("utc_job").unwrap().ends_with("+00:00"),
+            "utc zone must report a zero offset"
+        );
     }
 }

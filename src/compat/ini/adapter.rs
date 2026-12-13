@@ -389,6 +389,11 @@ const SUPERVISORD_MAPPINGS: &[FieldMapping] = &[
     map_field!(&["loglevel"], "logging.level", Lowercase),
     map_field!(&["silent"], "logging.silent", Bool),
     map_field!(&["identifier"], "server.identifier", Identity),
+    map_field!(
+        &["cron_timezone", "cron_tz"],
+        "server.cron_timezone",
+        Identity
+    ),
     map_field!("nodaemon", Bool),
     map_field!("no_color", Bool),
     map_field!("environment", Environment),
@@ -519,6 +524,7 @@ const PROGRAM_ONLY_MAPPINGS: &[FieldMapping] = &[
     map_field!("depends_on", StringList),
     map_field!("cron", Identity),
     map_field!(&["cron_stop", "stop_cron"], "cron_stop", Identity),
+    map_field!(&["cron_timezone", "cron_tz"], "cron_timezone", Identity),
 ];
 
 /// Mappings for `[eventlistener:x]` sections.

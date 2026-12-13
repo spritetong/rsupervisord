@@ -40,6 +40,8 @@ chrono = { version = "0.4", default-features = false, features = [
     "clock",
     "std",
 ] }
+# IANA time zone database for explicit `cron_timezone` values.
+chrono-tz = { version = "0.10.4", features = ["case-insensitive"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

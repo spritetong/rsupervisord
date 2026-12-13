@@ -63,6 +63,11 @@ pub struct ServerConfig {
     pub auth_token: Option<String>,
     #[serde(default, alias = "server_name", alias = "name")]
     pub identifier: Option<String>,
+    /// Default time zone for `cron` / `cron_stop` expressions: `local` (default),
+    /// `utc`, or an IANA name such as `Asia/Shanghai`. Programs can override it
+    /// with their own `cron_timezone`.
+    #[serde(default, alias = "cron_tz")]
+    pub cron_timezone: Option<String>,
     /// When true (default), relative paths in path fields are absolutized against the
     /// config file directory at the parse boundary. When false, relative paths are
     /// preserved and interpretated relative to the daemon working directory, matching
@@ -247,6 +252,9 @@ pub struct ProgramDefaults {
     pub stop_as_group: Option<bool>,
     #[serde(default)]
     pub kill_as_group: Option<bool>,
+    /// Default time zone for `cron` / `cron_stop` of every program.
+    #[serde(default, alias = "cron_tz")]
+    pub cron_timezone: Option<String>,
 }
 
 /// Raw representation of program log configuration with optional booleans for inheritance.
@@ -341,6 +349,10 @@ pub struct ProgramConfigRaw {
     pub cron: Option<String>,
     #[serde(default, alias = "stop_cron")]
     pub cron_stop: Option<String>,
+    /// Time zone for `cron` / `cron_stop`: `local`, `utc`, or an IANA name.
+    /// Falls back to `program_defaults.cron_timezone`, then `server.cron_timezone`.
+    #[serde(default, alias = "cron_tz")]
+    pub cron_timezone: Option<String>,
     #[serde(default, alias = "pre_start_hook")]
     pub pre_start: Option<String>,
     #[serde(default, alias = "pre_stop_hook")]
@@ -721,11 +733,38 @@ impl SupervisorConfig {
     pub fn validate(&self) -> Result<(), ProgramError> {
         // Fail fast on bad IPC mode before any listener bind.
         self.server.resolved_uds_chmod()?;
+        // Validate every cron time zone up front (server default, program
+        // defaults, and per-program overrides) so a typo fails at load time
+        // instead of silently disabling the schedule.
+        if let Some(ref tz) = self.server.cron_timezone
+            && let Err(e) = tz.parse::<crate::config::CronZone>()
+        {
+            return Err(ProgramError::ConfigError(format!(
+                "server.cron_timezone: {}",
+                e
+            )));
+        }
+        if let Some(ref tz) = self.program_defaults.cron_timezone
+            && let Err(e) = tz.parse::<crate::config::CronZone>()
+        {
+            return Err(ProgramError::ConfigError(format!(
+                "program_defaults.cron_timezone: {}",
+                e
+            )));
+        }
         for (name, raw) in &self.programs {
             if raw.command.trim().is_empty() {
                 return Err(ProgramError::ConfigError(format!(
                     "Program '{}' command cannot be empty",
                     name
+                )));
+            }
+            if let Some(ref tz) = raw.cron_timezone
+                && let Err(e) = tz.parse::<crate::config::CronZone>()
+            {
+                return Err(ProgramError::ConfigError(format!(
+                    "Program '{}' cron_timezone: {}",
+                    name, e
                 )));
             }
             let priority =
@@ -1357,6 +1396,22 @@ impl SupervisorConfig {
                 let restart_file_pattern =
                     inherit_clone!(raw, self.program_defaults, restart_file_pattern);
 
+                // Cron time zone: program → program_defaults → server default.
+                // `None` keeps the implicit local-time behavior.
+                let cron_timezone = match inherit_clone!(raw, self.program_defaults, cron_timezone)
+                    .or_else(|| self.server.cron_timezone.clone())
+                {
+                    Some(raw_tz) => {
+                        Some(raw_tz.parse::<crate::config::CronZone>().map_err(|e| {
+                            ProgramError::ConfigError(format!(
+                                "Program '{}' cron_timezone: {}",
+                                base_name, e
+                            ))
+                        })?)
+                    }
+                    None => None,
+                };
+
                 let restart_signal_when_file_changed =
                     inherit!(raw, self.program_defaults, restart_signal_when_file_changed);
 
@@ -1414,6 +1469,7 @@ impl SupervisorConfig {
                     group_priority,
                     cron: raw.cron.clone(),
                     cron_stop: raw.cron_stop.clone(),
+                    cron_timezone,
                     pre_start,
                     pre_stop,
                     pre_start_ignore_failure,
@@ -1607,6 +1663,7 @@ impl SupervisorConfig {
                     group_priority,
                     cron: None,
                     cron_stop: None,
+                    cron_timezone: None,
                     pre_start: None,
                     pre_stop: None,
                     pre_start_ignore_failure: false,

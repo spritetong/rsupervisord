@@ -379,6 +379,10 @@ server:
   # 对 INI (Python 兼容) 配置强制为 false。
   path_translation: true
 
+  # 所有程序 cron / cron_stop 的默认时区。
+  # local（默认）| utc | IANA 名称，如 Asia/Shanghai。
+  # cron_timezone: "Asia/Shanghai"
+
   # 守护进程以特权 (root/管理员) 身份运行时，是否允许非特权客户端连接本地 IPC (默认: false)
   # 对 INI (Python 兼容) 配置强制为 true。
   allow_unelevated: false
@@ -614,6 +618,7 @@ event_listeners:
 - **`server.uds_username` / `server.uds_password`** (*字符串*, 可选): 本地 IPC 端点校验的凭据，YAML 中省略时默认取 `username` / `password`。
 - **`server.identifier`** (*字符串*, 默认: `rsupervisord-compat`): 事件协议与 XMLRPC 上报的服务标识。
 - **`server.path_translation`** (*布尔值*, 默认: `true`): 为 `true` 时，配置中的相对路径基于配置文件所在目录 (`config_dir`) 解析；为 `false` 时，基于守护进程的当前工作目录解析。对 INI（Python 兼容）配置强制为 `false`。
+- **`server.cron_timezone`** (*字符串*, 别名 `cron_tz`): 所有程序 `cron` / `cron_stop` 的默认时区（省略时按 `local`，也可写 `utc` 或 IANA 名称）。可被程序的 `cron_timezone` 及 `program_defaults.cron_timezone` 覆盖。
 - **`server.allow_unelevated`** (*布尔值*, 默认: `false`): 当守护进程以 root 或 Administrator 特权身份运行时，是否允许非特权客户端连接本地 IPC。对 INI（Python 兼容）配置强制为 `true`。
 - **`server.uds_chmod`** (*字符串* / 别名 `chmod`, 可选): 本地 IPC 端点权限模式。有效值推荐为 `"0700"`、`"0770"` 或 `"0777"`（支持 `"0700"` / `"0o700"` / `"700"` 格式）。未配置时的默认值：`allow_unelevated: true` 时默认为 `"0777"`；否则 Unix 默认为 `"0700"`，Windows 默认为 `"0770"`。显式配置优先。
 - **`server.ctl_defaults`** (*布尔值*, 默认: `true`): 为 `true` 时，加载配置时用 server 节回填**已存在** `ctl` 节中的空字段。对 INI（Python 兼容）配置强制为 `false`。
@@ -719,8 +724,9 @@ event_listeners:
   - **`health_check.failure_threshold`** (*整型*, 默认: `3`): 连续失败触发自动重启的判定阈值。
   - **`health_check.initial_delay_secs`** (*整型*, 默认: `0`): 进程就绪后首次探测的静默等待时间。
 - **定时任务与扩展生命周期**：
-  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按**守护进程本地时区**求值（与系统 cron 语义一致），不是 UTC。
+  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按该程序的 `cron_timezone` 求值（默认**守护进程本地时区**，与系统 cron 语义一致），绝不隐式按 UTC。
   - **`cron_stop`** (*Cron 表达式*, 别名 `stop_cron`): 强制停机 Cron 规则。时区语义与 `cron` 相同。
+  - **`cron_timezone`** (*字符串*, 别名 `cron_tz`): `cron` / `cron_stop` 的求值时区。可选 `local`（默认）、`utc`，或 IANA 名称如 `"Asia/Shanghai"`。优先级：程序 > `program_defaults` > `server.cron_timezone`。无法识别的时区在加载阶段直接报错。
   - **`pre_start`** (*字符串*, 别名 `pre_start_hook`): 进程启动前执行的前置脚本命令。
   - **`pre_start_ignore_failure`** (*布尔值*, 默认: `false`): 前置脚本报错时是否忽略并继续启动业务程序。
   - **`pre_stop`** (*字符串*, 别名 `pre_stop_hook`): 进程停止前执行的收尾脚本命令（失败不会阻止停止）。

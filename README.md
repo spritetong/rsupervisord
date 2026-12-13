@@ -381,6 +381,10 @@ server:
   # Forced to false for INI (Python-compatible) configs.
   path_translation: true
 
+  # Default time zone for every program's cron / cron_stop expressions.
+  # local (default) | utc | an IANA name such as Asia/Shanghai.
+  # cron_timezone: "Asia/Shanghai"
+
   # When the daemon runs as root/Administrator, allow non-elevated clients to
   # connect to local IPC (default: false). Forced to true for INI configs.
   allow_unelevated: false
@@ -616,6 +620,7 @@ event_listeners:
 - **`server.uds_username` / `server.uds_password`** (*string*, optional): Credentials checked on the local IPC endpoint. They default to `username` / `password` when omitted in a YAML config.
 - **`server.identifier`** (*string*, default: `rsupervisord-compat`): Server identifier reported by the event protocol and XMLRPC.
 - **`server.path_translation`** (*boolean*, default: `true`): When true, relative paths in config fields are resolved against `config_dir` (the directory of the configuration file). When false, they are resolved against the working directory of the daemon. Forced to `false` for INI (Python-compatible) configs.
+- **`server.cron_timezone`** (*string*, alias `cron_tz`): Default time zone for every program's `cron` / `cron_stop` (`local` when omitted, or `utc` / an IANA name). Overridable per program via `cron_timezone` and per config via `program_defaults.cron_timezone`.
 - **`server.allow_unelevated`** (*boolean*, default: `false`): When daemon runs with root or Administrator privileges, permits non-elevated callers to connect via local IPC. Forced to `true` for INI (Python-compatible) configs.
 - **`server.uds_chmod`** (*string* / alias `chmod`, optional): Octal IPC endpoint permission mode. Recommended valid values are `"0700"`, `"0770"`, or `"0777"` (accepts `"0700"`, `"0o700"`, or `"700"` format). Defaults when omitted: `"0777"` if `allow_unelevated=true`; otherwise `"0700"` on Unix and `"0770"` on Windows. An explicit value always wins.
 - **`server.ctl_defaults`** (*boolean*, default: `true`): When true, empty fields on an **existing** `ctl` section are filled from the server section at load. For INI (Python-compatible) configs this is forced to `false` (a missing `[supervisorctl]` section is an error, matching Python).
@@ -721,8 +726,9 @@ Every field is optional and only fills the matching field of a program that does
   - **`health_check.failure_threshold`** (*integer*, default: `3`): Consecutive failures before triggering process restart.
   - **`health_check.initial_delay_secs`** (*integer*, default: `0`): Quiet period after process enters `RUNNING` before first probe.
 - **Scheduling & Lifecycle Hooks**:
-  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the **daemon's local time zone** (system-cron semantics), not UTC.
-  - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process. Same local-time-zone semantics as `cron`.
+  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the program's `cron_timezone` (default: the daemon's **local time zone**, system-cron semantics), never implicitly UTC.
+  - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process. Same time-zone semantics as `cron`.
+  - **`cron_timezone`** (*string*, alias `cron_tz`): Time zone used to evaluate `cron` / `cron_stop`. `local` (default), `utc`, or an IANA name such as `"Asia/Shanghai"`. Falls back to `program_defaults.cron_timezone`, then `server.cron_timezone`. Unknown names are rejected at load time.
   - **`pre_start`** (*string*, alias `pre_start_hook`): Command executed before child process is spawned.
   - **`pre_start_ignore_failure`** (*boolean*, default: `false`): When true, failure of pre-start command does not block process startup.
   - **`pre_stop`** (*string*, alias `pre_stop_hook`): Command executed before stopping child process (a failure does not prevent the stop).
