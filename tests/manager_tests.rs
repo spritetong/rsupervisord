@@ -6,7 +6,7 @@
 
 use rsupervisord::config::SupervisorConfig;
 use rsupervisord::manager::SupervisorManager;
-use rsupervisord::program::{ProgramState, StopSignal};
+use rsupervisord::program::{AutoRestartPolicy, ProgramState, StopSignal};
 use std::time::Duration;
 
 fn get_sleep_cmd(secs: u64) -> String {
@@ -219,6 +219,17 @@ fn test_config_example_yaml_parsing() {
     assert_eq!(backup.cron_stop.as_deref(), Some("0 4 * * *"));
     assert!(backup.pre_start.is_some());
     assert!(backup.pre_stop.is_some());
+
+    // The example must model the recommended one-shot parameter set: a cron job
+    // that inherits the restart defaults runs a fast, successful job several
+    // times and can end in FATAL, so the example is the reference for getting
+    // this right.
+    assert!(!backup.autostart, "cron implies autostart=false");
+    assert_eq!(backup.autorestart, AutoRestartPolicy::Never);
+    assert_eq!(backup.start_secs, Duration::ZERO);
+    assert_eq!(backup.start_retries, 0);
+    assert!(backup.stop_as_group);
+    assert!(backup.kill_as_group);
 
     let micro = &resolved["microservice"];
     assert!(micro.restart_when_binary_changed);

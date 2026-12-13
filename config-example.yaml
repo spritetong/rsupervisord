@@ -140,6 +140,10 @@ metrics:
 # 3. Global Default Program Template
 # ------------------------------------------------------------------------------
 # Default values applied to any program that does not explicitly override them.
+#
+# These are defaults for LONG-RUNNING processes. One-shot `cron` jobs must
+# override the restart-related ones locally (see Example 5): a global value here
+# would also apply to cron jobs, and would suppress the load-time warning.
 program_defaults:
   # Automatically start this program when the daemon launches (default: true)
   autostart: true
@@ -331,12 +335,28 @@ programs:
   # ----------------------------------------------------------------------------
   # Example 5: Scheduled Cron Job with Lifecycle Hooks
   # Schedules start and stop via cron expressions; executes hooks before start/stop.
+  #
+  # A cron job is a ONE-SHOT task, so the restart-related defaults are wrong for
+  # it. The parameter set below is what a scheduled job normally wants:
+  #
+  #   autostart: false     implied by `cron`; stated only for clarity
+  #   autorestart: never   do not respawn a finished run -- the next cron tick is
+  #                        the retry. The default `unexpected` respawns a failed
+  #                        run immediately and with no backoff, so a broken job
+  #                        repeats in a tight loop.
+  #   start_secs: 0        mark RUNNING immediately. With the default (1s) a job
+  #                        that finishes faster is treated as a FAILED STARTUP
+  #                        *regardless of its exit code*, so a run that exited 0
+  #                        still gets retried `start_retries` times and the
+  #                        program ends up FATAL.
+  #   start_retries: 0     no startup retry; only matters while start_secs > 0.
   # ----------------------------------------------------------------------------
   nightly-backup:
     command: "python3 backup.py --all"
-    # When cron is defined, autostart defaults to false (waits for cron trigger)
-    autostart: false
-    autorestart: unexpected
+    autostart: false            # default when `cron` is set; stated for clarity
+    autorestart: never          # one-shot: never respawn a finished run
+    start_secs: 0               # one-shot: never judge a fast exit as a failed start
+    start_retries: 0            # one-shot: the next cron tick is the retry
 
     # Cron schedule for start: standard 5-part POSIX crontab (e.g. 02:00 every day).
     # Expressions are evaluated in the program's `cron_timezone` (default: the
@@ -347,6 +367,12 @@ programs:
     # Optional time zone for the expressions above: local (default) | utc | IANA name.
     # Falls back to program_defaults.cron_timezone, then server.cron_timezone.
     # cron_timezone: "Asia/Shanghai"
+
+    # Bound the cron_stop path, so a hung job cannot outlive its slot.
+    stop_signal: "TERM"         # default: platform native (SIGTERM on Unix)
+    stop_wait_secs: 10          # grace period before force-kill (default: 10)
+    stop_as_group: true         # signal the whole tree (python -> tar children)
+    kill_as_group: true         # force-kill the whole tree if the grace expires
 
     # Lifecycle Hooks (compatible with Go supervisord pre_start_hook / pre_stop_hook):
     # Executed before child process starts. If exit code != 0, start is aborted

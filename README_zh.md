@@ -459,6 +459,10 @@ metrics:
 # ------------------------------------------------------------------------------
 # 仅下列字段可被继承。command、args、directory、user、umask、environment、
 # depends_on、exit_codes、group、cron、cron_stop 必须逐个 program 配置。
+#
+# 注意：这里的 autorestart / start_secs / start_retries 是给常驻进程用的默认值。
+# cron 一次性任务必须在 program 上局部覆盖（autorestart: never、start_secs: 0、
+# start_retries: 0）——在这里写死全局值会连带影响 cron 任务，且会屏蔽加载期的告警。
 program_defaults:
   autostart: true
   autorestart: unexpected
@@ -691,8 +695,8 @@ event_listeners:
     > 会因此紧凑循环地反复执行，直到 `start_retries` 耗尽。守护进程在加载配置时若发现 `cron` 程序
     > 继承了该默认值，会打印一条告警。
   - **`exit_codes`** (*整型列表*, 默认: `[0]`): 判定为正常退出的返回码集合。
-  - **`start_secs`** (*整型*, 默认: `1`): 启动后需持续稳定运行的秒数，达标后状态方转为 `RUNNING`。
-  - **`start_retries`** (*整型*, 默认: `3`): 启动失败后的最大重试次数。计数从 0 开始，进程进入 `RUNNING` 后清零，因此默认允许 1 次启动 + 3 次重试，超过后进入 `FATAL`。
+  - **`start_secs`** (*整型*, 默认: `1`): 启动后需持续稳定运行的秒数，达标后状态方转为 `RUNNING`。在窗口内退出会被判定为**启动失败，且不看退出码**——即使退出码为 `0` 也算——因此会按 `start_retries` 重试，并可能最终进入 `FATAL`。`cron` 一次性任务本就应当快速结束，请显式设置 `start_secs: 0`。
+  - **`start_retries`** (*整型*, 默认: `3`): 启动失败后的最大重试次数。计数从 0 开始，进程进入 `RUNNING` 后清零，因此默认允许 1 次启动 + 3 次重试，超过后进入 `FATAL`。`cron` 任务建议设为 `0`：下一次 cron 触发本身就是重试。
   - **`restart_pause_secs`** (*整型*, 默认: `0`): `> 0` 时启动失败重试前固定等待该秒数；否则退避为 `2^n` 秒（上限 `32`）。不延迟已进入 `RUNNING` 后的自动重启。
   - **`priority`** (*整型 0..999*, 默认: `50`): 启停优先级。数值越小越早启动、越晚停止。
   - **`depends_on`** (*字符串列表*, 可选): 依赖的前置程序列表。启动按拓扑排序分层并行执行。
@@ -729,7 +733,7 @@ event_listeners:
   - **`health_check.failure_threshold`** (*整型*, 默认: `3`): 连续失败触发自动重启的判定阈值。
   - **`health_check.initial_delay_secs`** (*整型*, 默认: `0`): 进程就绪后首次探测的静默等待时间。
 - **定时任务与扩展生命周期**：
-  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按该程序的 `cron_timezone` 求值（默认**守护进程本地时区**，与系统 cron 语义一致），绝不隐式按 UTC。隐含 `autostart: false`；建议同时配置 `autorestart: "never"`（见上），避免单次执行失败后被循环重启。
+  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按该程序的 `cron_timezone` 求值（默认**守护进程本地时区**，与系统 cron 语义一致），绝不隐式按 UTC。隐含 `autostart: false`。定时任务是一次性的，重启相关的默认值并不适配，建议一并配置：`autorestart: "never"`（执行完不再拉起）、`start_secs: 0`（不把快速退出判为启动失败）、`start_retries: 0`（下一次 cron 触发即重试）。若需要 `cron_stop` 可靠地终止卡住的任务，再加上 `stop_wait_secs` / `stop_as_group` / `kill_as_group`。
   - **`cron_stop`** (*Cron 表达式*, 别名 `stop_cron`): 强制停机 Cron 规则。时区语义与 `cron` 相同。
   - **`cron_timezone`** (*字符串*, 别名 `cron_tz`): `cron` / `cron_stop` 的求值时区。可选 `local`（默认）、`utc`，或 IANA 名称如 `"Asia/Shanghai"`。优先级：程序 > `program_defaults` > `server.cron_timezone`。无法识别的时区在加载阶段直接报错。
   - **`pre_start`** (*字符串*, 别名 `pre_start_hook`): 进程启动前执行的前置脚本命令。

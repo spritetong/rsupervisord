@@ -461,6 +461,11 @@ metrics:
 # Only the fields below can be inherited. The following fields are per-program and
 # must be set on each program: command, args, directory, user, umask, environment,
 # depends_on, exit_codes, group, cron, cron_stop.
+#
+# Note: autorestart / start_secs / start_retries below are defaults for long-running
+# processes. One-shot `cron` jobs must override them locally (autorestart: never,
+# start_secs: 0, start_retries: 0) -- pinning them here also affects cron jobs and
+# suppresses the load-time warning.
 program_defaults:
   autostart: true
   autorestart: unexpected
@@ -550,12 +555,20 @@ programs:
       max_bytes: "50MB"
       backups: 5
 
-  # Scheduled cron task and lifecycle hooks example
+  # Scheduled cron task and lifecycle hooks example.
+  # A cron job is one-shot, so it wants autorestart: never + start_secs: 0 --
+  # see the `cron` and `start_secs` field notes below for why.
   nightly-backup:
     command: "python3 backup.py --full"
-    autostart: false
+    autostart: false               # implied by `cron`; stated for clarity
+    autorestart: never             # one-shot: never respawn a finished run
+    start_secs: 0                  # one-shot: never judge a fast exit as a failed start
+    start_retries: 0               # one-shot: the next cron tick is the retry
     cron: "0 2 * * *"              # Trigger start daily at 02:00
     cron_stop: "0 4 * * *"         # Automatically stop if still running at 04:00
+    stop_wait_secs: 10             # Bound the cron_stop path so a hung job cannot
+    stop_as_group: true            # outlive its slot: signal then force-kill the
+    kill_as_group: true            # whole process tree (python -> tar children).
 
     # Lifecycle hooks
     pre_start: "sh -c 'echo Preparing backup snapshot...'"
@@ -693,8 +706,8 @@ Every field is optional and only fills the matching field of a program that does
     > fails — a broken backup/export command then repeats in a tight loop until `start_retries` is
     > exhausted. The daemon logs a warning at load time when a `cron` program inherits the default.
   - **`exit_codes`** (*list of integers*, default: `[0]`): Exit codes considered successful/normal termination.
-  - **`start_secs`** (*integer*, default: `1`): Minimum runtime in seconds before a process is considered in `RUNNING` state.
-  - **`start_retries`** (*integer*, default: `3`): Number of retries after a startup failure. The counter starts at 0 and resets once the process reaches `RUNNING`, so the default allows 1 start + 3 retries before entering `FATAL`.
+  - **`start_secs`** (*integer*, default: `1`): Minimum runtime in seconds before a process is considered in `RUNNING` state. A process that exits *before* this window counts as a **startup failure regardless of its exit code** — even exit `0` — so it is retried `start_retries` times and may end in `FATAL`. Use `start_secs: 0` for one-shot `cron` jobs, which are expected to finish faster than the window.
+  - **`start_retries`** (*integer*, default: `3`): Number of retries after a startup failure. The counter starts at 0 and resets once the process reaches `RUNNING`, so the default allows 1 start + 3 retries before entering `FATAL`. Use `0` for `cron` jobs: the next cron tick is the retry.
   - **`restart_pause_secs`** (*integer*, default: `0`): Flat wait in seconds before startup-failure retries when `> 0`; otherwise the backoff is `2^n` seconds (capped at `32`). Does not delay autorestart after `RUNNING`.
   - **`priority`** (*integer 0..999*, default: `50`): Startup/shutdown priority. Lower numbers start earlier and stop later.
   - **`depends_on`** (*list of strings*, optional): Dependent programs. Startup is ordered topologically, and dependent programs are started in layers.
@@ -731,7 +744,7 @@ Every field is optional and only fills the matching field of a program that does
   - **`health_check.failure_threshold`** (*integer*, default: `3`): Consecutive failures before triggering process restart.
   - **`health_check.initial_delay_secs`** (*integer*, default: `0`): Quiet period after process enters `RUNNING` before first probe.
 - **Scheduling & Lifecycle Hooks**:
-  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the program's `cron_timezone` (default: the daemon's **local time zone**, system-cron semantics), never implicitly UTC. Implies `autostart: false`; pair it with `autorestart: "never"` (see above) so a failed run is not respawned in a loop.
+  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the program's `cron_timezone` (default: the daemon's **local time zone**, system-cron semantics), never implicitly UTC. Implies `autostart: false`. A scheduled job is one-shot, so the restart defaults do not fit it — the recommended companion set is `autorestart: "never"` (do not respawn a finished run), `start_secs: 0` (do not treat a fast exit as a failed start) and `start_retries: 0` (the next tick is the retry). Add `stop_wait_secs` / `stop_as_group` / `kill_as_group` if `cron_stop` must reliably end a hung job.
   - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process. Same time-zone semantics as `cron`.
   - **`cron_timezone`** (*string*, alias `cron_tz`): Time zone used to evaluate `cron` / `cron_stop`. `local` (default), `utc`, or an IANA name such as `"Asia/Shanghai"`. Falls back to `program_defaults.cron_timezone`, then `server.cron_timezone`. Unknown names are rejected at load time.
   - **`pre_start`** (*string*, alias `pre_start_hook`): Command executed before child process is spawned.
