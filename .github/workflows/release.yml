@@ -121,6 +121,31 @@ jobs:
         if: matrix.use_cross
         run: cross build --release --target ${{ matrix.target }}
 
+      # UPX is a cross-compressor: the amd64 host build packs aarch64 ELF just
+      # fine (official note: all UPX builds handle all executable formats).
+      # The binary is packed in place on the host after `cross` wrote it to
+      # target/, so the packaging step below archives the compressed files and
+      # the checksums cover them. Pin the version for reproducible releases.
+      # TODO: switch to `--zstd` once UPX 5.3.2 is released; it is currently
+      # only in the devel branch and decompresses much faster than LZMA.
+      - name: Install UPX
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          UPX_VERSION=5.3.1
+          curl -fL --proto '=https' --tlsv1.2 \
+            "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
+            -o upx.tar.xz
+          tar -xf upx.tar.xz
+          sudo install -m 0755 "upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
+          upx --version
+
+      - name: Compress binaries with UPX
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          BIN_DIR="target/${{ matrix.target }}/release"
+          upx --lzma -9 "$BIN_DIR/supervisord" "$BIN_DIR/supervisorctl"
+          ls -lh "$BIN_DIR/supervisord" "$BIN_DIR/supervisorctl"
+
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         run: |
