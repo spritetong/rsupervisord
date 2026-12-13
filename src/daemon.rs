@@ -324,7 +324,10 @@ impl SupervisorDaemon {
                     std::future::pending::<()>().await;
                 } => {
                     tracing::info!("SIGHUP reload signal received; reloading configuration from {:?}", config_path);
-                    match SupervisorConfig::from_file(&config_path) {
+                    // Use the same loader as the web/XMLRPC reload paths so CLI
+                    // overrides (--loglevel/--no-color/--worker-threads/...) are
+                    // re-applied identically instead of being silently dropped.
+                    match load_config(&config_path, daemon_args()) {
                         Ok(new_config) => {
                             if let Err(e) = manager_handle.reload_config(new_config).await {
                                 tracing::error!("Failed to apply reloaded configuration on SIGHUP: {}", e);

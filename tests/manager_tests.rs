@@ -638,3 +638,60 @@ programs:
 
     manager.shutdown().await.expect("manager shutdown");
 }
+
+/// Relative paths must be anchored to the **config file directory** on every
+/// load, so a config loaded by the daemon at startup and the same config
+/// re-loaded by the web UI / XMLRPC / SIGHUP reload paths resolve identically
+/// no matter what the process CWD happens to be.
+#[tokio::test]
+async fn test_reload_relative_paths_anchor_to_config_dir() {
+    let temp_dir = tempfile::tempdir().expect("create tempdir");
+    let config_dir = temp_dir.path();
+    let config_path = config_dir.join("rsupervisord.yaml");
+
+    let yaml = r#"
+program_defaults:
+  autostart: false
+
+programs:
+  rel_worker:
+    command: "echo hello"
+    directory: "."
+    logs:
+      stdout: "logs/rel_worker.out"
+      stderr: "logs/rel_worker.err"
+"#;
+    std::fs::write(&config_path, yaml).expect("write config");
+
+    // Simulates the initial load (daemon startup).
+    let startup = SupervisorConfig::from_file(&config_path).expect("startup load");
+    let startup_programs = startup.resolve_programs().expect("resolve startup");
+
+    // Simulates a reload from the web UI / XMLRPC / SIGHUP (same loader).
+    let reloaded = SupervisorConfig::from_file(&config_path).expect("reload load");
+    let reloaded_programs = reloaded.resolve_programs().expect("resolve reload");
+
+    let expected_dir = rsupervisord::platform::norm_path(config_dir);
+    let expected_out = rsupervisord::platform::norm_path(&config_dir.join("logs/rel_worker.out"));
+
+    for programs in [&startup_programs, &reloaded_programs] {
+        let cfg = programs.get("rel_worker").expect("rel_worker present");
+        assert_eq!(
+            cfg.directory.as_deref(),
+            Some(expected_dir.as_path()),
+            "relative `directory` must be absolutized against the config dir"
+        );
+        assert_eq!(
+            cfg.logs.stdout.as_deref(),
+            Some(expected_out.as_path()),
+            "relative log path must be absolutized against the config dir"
+        );
+    }
+
+    // Both loads must produce byte-identical program configs.
+    assert_eq!(
+        startup_programs.get("rel_worker").unwrap(),
+        reloaded_programs.get("rel_worker").unwrap(),
+        "startup load and reload load must agree on relative path resolution"
+    );
+}
