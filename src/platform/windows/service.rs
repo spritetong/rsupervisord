@@ -61,11 +61,9 @@ fn my_service_main(_arguments: Vec<OsString>) {
     // 1. Working directory correction:
     // When invoked by SCM under NT AUTHORITY\SYSTEM, current working directory defaults to C:\Windows\System32.
     // Switch to the binary's directory so relative paths and log locations resolve predictably.
-    if let Ok(exe_path) = std::env::current_exe()
-        && let Some(parent) = exe_path.parent()
-    {
-        let _ = std::env::set_current_dir(parent);
-    }
+    // `main()` already did this for `--service` before resolving the config path; this
+    // repeat keeps the dispatcher entry point self-contained and is idempotent.
+    crate::platform::align_cwd_with_exe_dir();
 
     // 2. Wrap the entire service execution loop in catch_unwind to prevent unwinding across the FFI boundary
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_service_loop));

@@ -13,7 +13,18 @@ use crate::platform::traits::PlatformService;
 pub struct UnixService;
 
 /// Generates systemd service unit file content.
+///
+/// The unit pins `WorkingDirectory` to the directory containing the daemon
+/// binary. systemd system units otherwise run with `CWD=/`, which would anchor
+/// relative paths (notably Python-compat configs with `path_translation: false`,
+/// and any relative `-c` an operator added by hand) to the filesystem root.
+/// This mirrors what the daemon does for `--service` on Windows.
 pub fn generate_systemd_unit(cmd_name: &str, exe_path: &Path, config_path: &Path) -> String {
+    let working_dir = exe_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| format!("WorkingDirectory={}\n", p.display()))
+        .unwrap_or_default();
     format!(
         r#"[Unit]
 Description={cmd_name} Process Supervision Daemon
@@ -21,7 +32,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart="{exe}" -c "{cfg}"
+{working_dir}ExecStart="{exe}" -c "{cfg}"
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
@@ -31,6 +42,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 "#,
         cmd_name = cmd_name,
+        working_dir = working_dir,
         exe = exe_path.display(),
         cfg = config_path.display(),
     )
@@ -170,5 +182,52 @@ impl PlatformService for UnixService {
         anyhow::bail!(
             "Running via '--service' is only supported on Windows (Service Control Manager). On Linux/Unix, systemd manages standard processes directly."
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_systemd_unit_pins_working_directory_to_exe_dir() {
+        let unit = generate_systemd_unit(
+            "supervisord",
+            Path::new("/usr/local/bin/supervisord"),
+            Path::new("/etc/supervisord/supervisord.yaml"),
+        );
+
+        assert!(
+            unit.contains("WorkingDirectory=/usr/local/bin\n"),
+            "unit must pin WorkingDirectory to the binary directory, got:\n{}",
+            unit
+        );
+        assert!(
+            unit.contains(
+                "ExecStart=\"/usr/local/bin/supervisord\" -c \"/etc/supervisord/supervisord.yaml\""
+            ),
+            "ExecStart must still carry the absolute config path, got:\n{}",
+            unit
+        );
+        // WorkingDirectory must sit inside the [Service] section, before ExecStart.
+        let service_idx = unit.find("[Service]").expect("[Service] section");
+        let wd_idx = unit.find("WorkingDirectory=").expect("WorkingDirectory");
+        let exec_idx = unit.find("ExecStart=").expect("ExecStart");
+        assert!(service_idx < wd_idx && wd_idx < exec_idx);
+    }
+
+    #[test]
+    fn test_systemd_unit_omits_working_directory_without_parent() {
+        let unit = generate_systemd_unit(
+            "supervisord",
+            Path::new("supervisord"),
+            Path::new("/etc/supervisord/supervisord.yaml"),
+        );
+        assert!(
+            !unit.contains("WorkingDirectory="),
+            "no parent directory means no WorkingDirectory line, got:\n{}",
+            unit
+        );
+        assert!(unit.contains("ExecStart=\"supervisord\" -c"));
     }
 }

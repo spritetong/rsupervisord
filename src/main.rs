@@ -54,6 +54,17 @@ fn main() -> anyhow::Result<()> {
         return rsupervisord::service::run_service_op(*op, daemon_args.config.as_deref());
     }
 
+    // Service managers start the daemon from an arbitrary CWD (the Windows SCM
+    // uses C:\Windows\System32, systemd system units use "/"), so align it with
+    // the binary *before* resolving the config path: otherwise a relative
+    // `-c config.yaml` (and the CWD-based default config search) is anchored to
+    // the service manager's directory rather than to the install directory.
+    // `service install` returns above, so an interactive install still resolves
+    // `-c` against the shell's CWD and stores an absolute path.
+    if daemon_args.service {
+        rsupervisord::platform::align_cwd_with_exe_dir();
+    }
+
     let cmd_name = rsupervisord::config::paths::get_cmd_name();
     let config_path =
         rsupervisord::config::paths::resolve_config_path(&cmd_name, daemon_args.config.as_deref())?;

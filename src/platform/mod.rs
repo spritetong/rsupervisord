@@ -27,6 +27,32 @@ pub fn native_platform() -> &'static dyn PlatformBackend {
     }
 }
 
+/// Best-effort alignment of the process working directory with the directory
+/// containing the running executable.
+///
+/// Service managers do not start the daemon from the directory an operator
+/// would expect: the Windows SCM uses `C:\Windows\System32`, and systemd system
+/// units use `/`. Any **relative** path resolved before that is corrected —
+/// most importantly a relative `-c/--config`, but also the CWD-based default
+/// config search and relative paths in Python-compat (`path_translation: false`)
+/// configs — would be anchored to the wrong directory. Call this as early as
+/// possible in `main()` (before config path resolution) so the outcome is
+/// independent of the CWD the service manager happens to pass in.
+///
+/// Foreground runs are unaffected: this is only invoked for `--service`, where
+/// the launcher's CWD carries no user intent. Idempotent and infallible: if the
+/// directory cannot be changed the CWD is left untouched and no error is
+/// reported (the Windows service entry point repeats the call).
+pub fn align_cwd_with_exe_dir() {
+    let exe =
+        std::env::current_exe().unwrap_or_else(|_| crate::config::paths::exe_path().to_path_buf());
+    if let Some(dir) = exe.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
+}
+
 /// Asynchronously waits for an OS termination signal (Ctrl+C on Windows, SIGTERM or SIGINT on Unix).
 pub async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
