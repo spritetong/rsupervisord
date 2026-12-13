@@ -687,6 +687,11 @@ Every field is optional and only fills the matching field of a program that does
     - `"unexpected"`: Restarts only if exit code is not present in `exit_codes`;
     - `"always"`: Restarts unconditionally whenever the process exits;
     - `"never"`: Never restarts automatically.
+
+    > **Cron jobs should set `autorestart: "never"`.** A `cron` program is a one-shot task, but the
+    > default `"unexpected"` policy respawns it immediately and with no backoff whenever a run
+    > fails — a broken backup/export command then repeats in a tight loop until `start_retries` is
+    > exhausted. The daemon logs a warning at load time when a `cron` program inherits the default.
   - **`exit_codes`** (*list of integers*, default: `[0]`): Exit codes considered successful/normal termination.
   - **`start_secs`** (*integer*, default: `1`): Minimum runtime in seconds before a process is considered in `RUNNING` state.
   - **`start_retries`** (*integer*, default: `3`): Number of retries after a startup failure. The counter starts at 0 and resets once the process reaches `RUNNING`, so the default allows 1 start + 3 retries before entering `FATAL`.
@@ -726,7 +731,7 @@ Every field is optional and only fills the matching field of a program that does
   - **`health_check.failure_threshold`** (*integer*, default: `3`): Consecutive failures before triggering process restart.
   - **`health_check.initial_delay_secs`** (*integer*, default: `0`): Quiet period after process enters `RUNNING` before first probe.
 - **Scheduling & Lifecycle Hooks**:
-  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the program's `cron_timezone` (default: the daemon's **local time zone**, system-cron semantics), never implicitly UTC.
+  - **`cron`** (*cron expression*): Cron expression to trigger start (e.g. `"0 2 * * *"`). Evaluated in the program's `cron_timezone` (default: the daemon's **local time zone**, system-cron semantics), never implicitly UTC. Implies `autostart: false`; pair it with `autorestart: "never"` (see above) so a failed run is not respawned in a loop.
   - **`cron_stop`** (*cron expression*, alias `stop_cron`): Cron expression to stop process. Same time-zone semantics as `cron`.
   - **`cron_timezone`** (*string*, alias `cron_tz`): Time zone used to evaluate `cron` / `cron_stop`. `local` (default), `utc`, or an IANA name such as `"Asia/Shanghai"`. Falls back to `program_defaults.cron_timezone`, then `server.cron_timezone`. Unknown names are rejected at load time.
   - **`pre_start`** (*string*, alias `pre_start_hook`): Command executed before child process is spawned.

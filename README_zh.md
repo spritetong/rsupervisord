@@ -685,6 +685,11 @@ event_listeners:
     - `"unexpected"`: 仅在进程异常退出（退出码不在 `exit_codes` 中）时重启；
     - `"always"`: 进程退出后无条件重启；
     - `"never"`: 进程退出后绝不重启。
+
+    > **`cron` 任务应当显式设置 `autorestart: "never"`。** `cron` 程序是一次性任务，而默认的
+    > `"unexpected"` 策略会在每次执行失败后立刻重启，且没有任何退避等待——一个坏掉的备份/导出命令
+    > 会因此紧凑循环地反复执行，直到 `start_retries` 耗尽。守护进程在加载配置时若发现 `cron` 程序
+    > 继承了该默认值，会打印一条告警。
   - **`exit_codes`** (*整型列表*, 默认: `[0]`): 判定为正常退出的返回码集合。
   - **`start_secs`** (*整型*, 默认: `1`): 启动后需持续稳定运行的秒数，达标后状态方转为 `RUNNING`。
   - **`start_retries`** (*整型*, 默认: `3`): 启动失败后的最大重试次数。计数从 0 开始，进程进入 `RUNNING` 后清零，因此默认允许 1 次启动 + 3 次重试，超过后进入 `FATAL`。
@@ -724,7 +729,7 @@ event_listeners:
   - **`health_check.failure_threshold`** (*整型*, 默认: `3`): 连续失败触发自动重启的判定阈值。
   - **`health_check.initial_delay_secs`** (*整型*, 默认: `0`): 进程就绪后首次探测的静默等待时间。
 - **定时任务与扩展生命周期**：
-  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按该程序的 `cron_timezone` 求值（默认**守护进程本地时区**，与系统 cron 语义一致），绝不隐式按 UTC。
+  - **`cron`** (*Cron 表达式*): 启动调度 Cron 规则（如 `"0 2 * * *"`）。按该程序的 `cron_timezone` 求值（默认**守护进程本地时区**，与系统 cron 语义一致），绝不隐式按 UTC。隐含 `autostart: false`；建议同时配置 `autorestart: "never"`（见上），避免单次执行失败后被循环重启。
   - **`cron_stop`** (*Cron 表达式*, 别名 `stop_cron`): 强制停机 Cron 规则。时区语义与 `cron` 相同。
   - **`cron_timezone`** (*字符串*, 别名 `cron_tz`): `cron` / `cron_stop` 的求值时区。可选 `local`（默认）、`utc`，或 IANA 名称如 `"Asia/Shanghai"`。优先级：程序 > `program_defaults` > `server.cron_timezone`。无法识别的时区在加载阶段直接报错。
   - **`pre_start`** (*字符串*, 别名 `pre_start_hook`): 进程启动前执行的前置脚本命令。

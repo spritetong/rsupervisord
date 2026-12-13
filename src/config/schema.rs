@@ -573,6 +573,23 @@ impl Default for SupervisorConfig {
     }
 }
 
+/// Returns `true` when a `cron` program silently inherits the default
+/// `unexpected` restart policy.
+///
+/// A cron job is a one-shot task, but `unexpected` respawns a failed run
+/// immediately and without backoff, so a broken backup/export command repeats
+/// in a tight loop until `start_retries` is exhausted. Operators who genuinely
+/// want that behaviour can silence the warning by stating `autorestart`
+/// explicitly — either on the program or in `program_defaults`.
+fn cron_inherits_unexpected_autorestart(
+    is_cron: bool,
+    policy: AutoRestartPolicy,
+    program_explicit: bool,
+    defaults_explicit: bool,
+) -> bool {
+    is_cron && policy == AutoRestartPolicy::Unexpected && !program_explicit && !defaults_explicit
+}
+
 impl SupervisorConfig {
     /// Returns whether ANSI color output should be suppressed for daemon/server contexts
     /// (logging, stdout, stderr).
@@ -1045,6 +1062,20 @@ impl SupervisorConfig {
                 inherit!(raw, self.program_defaults, autostart).unwrap_or(raw.cron.is_none());
 
             let autorestart = inherit!(raw, self.program_defaults, autorestart).unwrap_or_default();
+
+            if cron_inherits_unexpected_autorestart(
+                raw.cron.is_some(),
+                autorestart,
+                raw.autorestart.is_some(),
+                self.program_defaults.autorestart.is_some(),
+            ) {
+                tracing::warn!(
+                    program = %base_name,
+                    "cron-scheduled program inherits autorestart=unexpected (default): a failed run \
+                     will be respawned immediately with no backoff. Set `autorestart: never` for \
+                     one-shot tasks."
+                );
+            }
 
             let start_secs =
                 inherit!(raw, self.program_defaults, start_secs).unwrap_or(DEFAULT_START);
@@ -1766,6 +1797,82 @@ impl SupervisorConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cron_autorestart_warning_only_for_silent_default() {
+        use AutoRestartPolicy::{Always, Never, Unexpected};
+
+        // The trap: a cron job that never states a policy gets `unexpected`.
+        assert!(cron_inherits_unexpected_autorestart(
+            true, Unexpected, false, false
+        ));
+
+        // Stating it anywhere — program or defaults — silences the warning,
+        // even when the operator picks `unexpected` deliberately.
+        assert!(!cron_inherits_unexpected_autorestart(
+            true, Unexpected, true, false
+        ));
+        assert!(!cron_inherits_unexpected_autorestart(
+            true, Unexpected, false, true
+        ));
+
+        // An explicit one-shot policy is exactly what we want to see.
+        assert!(!cron_inherits_unexpected_autorestart(
+            true, Never, false, false
+        ));
+        assert!(!cron_inherits_unexpected_autorestart(
+            true, Always, false, false
+        ));
+
+        // Non-cron programs keep the default without a warning.
+        assert!(!cron_inherits_unexpected_autorestart(
+            false, Unexpected, false, false
+        ));
+    }
+
+    #[test]
+    fn test_cron_program_without_autorestart_resolves_to_unexpected() {
+        // Guards the assumption the warning is built on: absent `autorestart`
+        // really does resolve to `Unexpected` for a cron program.
+        let yaml = r#"
+server:
+  uds_path: "test.sock"
+programs:
+  weekly-backup:
+    command: "echo hi"
+    cron: "0 5 * * 0"
+"#;
+        let config: SupervisorConfig = serde_yaml::from_str(yaml).expect("parse config");
+        let resolved = config.resolve_programs().expect("resolve programs");
+        let program = resolved
+            .iter()
+            .find(|(name, _)| name.as_str() == "weekly-backup")
+            .map(|(_, cfg)| cfg)
+            .expect("program resolved");
+        assert_eq!(program.autorestart, AutoRestartPolicy::Unexpected);
+        assert!(!program.autostart, "cron implies autostart=false");
+    }
+
+    #[test]
+    fn test_cron_program_with_explicit_never_keeps_never() {
+        let yaml = r#"
+server:
+  uds_path: "test.sock"
+programs:
+  weekly-backup:
+    command: "echo hi"
+    cron: "0 5 * * 0"
+    autorestart: never
+"#;
+        let config: SupervisorConfig = serde_yaml::from_str(yaml).expect("parse config");
+        let resolved = config.resolve_programs().expect("resolve programs");
+        let program = resolved
+            .iter()
+            .find(|(name, _)| name.as_str() == "weekly-backup")
+            .map(|(_, cfg)| cfg)
+            .expect("program resolved");
+        assert_eq!(program.autorestart, AutoRestartPolicy::Never);
+    }
 
     #[test]
     fn test_duplicate_rotating_log_paths_rejected() {
