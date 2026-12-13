@@ -141,24 +141,26 @@ metrics:
 # ------------------------------------------------------------------------------
 # Default values applied to any program that does not explicitly override them.
 #
-# These are defaults for LONG-RUNNING processes. One-shot `cron` jobs must
-# override the restart-related ones locally (see Example 5): a global value here
-# would also apply to cron jobs, and would suppress the load-time warning.
+# These are defaults for LONG-RUNNING processes. They match the built-in
+# defaults for non-cron programs and are commented out below so one-shot `cron`
+# jobs keep their implicit `autostart: false` and still trigger load-time
+# warnings if `autorestart` / `start_secs` are omitted.
 program_defaults:
-  # Automatically start this program when the daemon launches (default: true)
-  autostart: true
+  # Automatically start this program when the daemon launches
+  # (default: true, or false when `cron` is set)
+  # autostart: true
 
-  # Auto-restart policy:
-  #   - unexpected: restart only if process exits with a code not in exit_codes (default)
+  # Auto-restart policy (default: unexpected):
+  #   - unexpected: restart only if process exits with a code not in exit_codes
   #   - always:     always restart regardless of exit status
   #   - never:      never restart automatically
-  autorestart: unexpected
+  # autorestart: unexpected
 
   # Minimum continuous runtime (in seconds) before a process is considered RUNNING (default: 1)
-  start_secs: 1
+  # start_secs: 1
 
   # Maximum consecutive retry attempts when entering BACKOFF state (default: 3)
-  start_retries: 3
+  # start_retries: 3
 
   # go-parity `restartpause`: flat wait (seconds) before start-failure retries
   # when > 0; otherwise exponential backoff 2^n (capped at 2^5 = 32s) applies.

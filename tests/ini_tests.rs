@@ -1115,3 +1115,66 @@ fn test_ini_in_memory_logging_translation() {
     assert_eq!(pure_mem_app.logs.buffer_size, Some(10 * 1024 * 1024));
     assert_eq!(pure_mem_app.logs.effective_buffer_size(), 10 * 1024 * 1024);
 }
+
+#[test]
+fn test_ini_cron_timezone_inheritance_and_validation() {
+    use rsupervisord::config::SupervisorConfig;
+
+    let ini_str = r#"
+    [supervisord]
+    cron_timezone = Asia/Shanghai
+
+    [program-default]
+    cron_tz = Europe/Berlin
+
+    [program:from_defaults]
+    command = /bin/echo a
+    cron = 0 5 * * 0
+
+    [program:overridden]
+    command = /bin/echo b
+    cron = 0 5 * * 0
+    cron_tz = utc
+
+    [program:non_cron]
+    command = /bin/echo c
+    "#;
+
+    let config = SupervisorConfig::from_ini_str(ini_str).expect("valid INI with cron_timezone");
+    assert_eq!(
+        config.server.cron_timezone.as_deref(),
+        Some("Asia/Shanghai")
+    );
+    assert_eq!(
+        config.program_defaults.cron_timezone.as_deref(),
+        Some("Europe/Berlin")
+    );
+
+    let resolved = config.resolve_programs().expect("resolve programs");
+    assert_eq!(
+        resolved["from_defaults"].cron_timezone.unwrap().to_string(),
+        "Europe/Berlin",
+        "[program-default] cron_tz must override [supervisord] cron_timezone"
+    );
+    assert_eq!(
+        resolved["overridden"].cron_timezone.unwrap().to_string(),
+        "utc",
+        "[program:x] cron_tz must override [program-default]"
+    );
+    assert!(
+        resolved["non_cron"].cron_timezone.is_none(),
+        "non-cron INI programs must not inherit cron_timezone"
+    );
+
+    let bad_ini = r#"
+    [program-default]
+    cron_timezone = Mars/Olympus
+    "#;
+    let err = SupervisorConfig::from_ini_str(bad_ini)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("program_defaults.cron_timezone") && err.contains("unknown time zone"),
+        "invalid [program-default] cron_timezone must be rejected, got: {err}"
+    );
+}

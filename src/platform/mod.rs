@@ -44,11 +44,17 @@ pub fn native_platform() -> &'static dyn PlatformBackend {
 /// directory cannot be changed the CWD is left untouched and no error is
 /// reported (the Windows service entry point repeats the call).
 pub fn align_cwd_with_exe_dir() {
-    let exe =
-        std::env::current_exe().unwrap_or_else(|_| crate::config::paths::exe_path().to_path_buf());
-    if let Some(dir) = exe.parent()
-        && !dir.as_os_str().is_empty()
-    {
+    let dir = crate::config::paths::exe_path()
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                .filter(|p| !p.as_os_str().is_empty())
+        });
+    if let Some(dir) = dir {
         let _ = std::env::set_current_dir(dir);
     }
 }

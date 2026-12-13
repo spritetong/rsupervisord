@@ -511,6 +511,7 @@ const PROGRAM_SHARED_MAPPINGS: &[FieldMapping] = &[
     ),
     map_field!(&["stopasgroup", "stop_as_group"], "stop_as_group", Bool),
     map_field!(&["killasgroup", "kill_as_group"], "kill_as_group", Bool),
+    map_field!(&["cron_timezone", "cron_tz"], "cron_timezone", Identity),
 ];
 
 /// Program-only mappings that are not supported on `[program-default]`.
@@ -524,7 +525,6 @@ const PROGRAM_ONLY_MAPPINGS: &[FieldMapping] = &[
     map_field!("depends_on", StringList),
     map_field!("cron", Identity),
     map_field!(&["cron_stop", "stop_cron"], "cron_stop", Identity),
-    map_field!(&["cron_timezone", "cron_tz"], "cron_timezone", Identity),
 ];
 
 /// Mappings for `[eventlistener:x]` sections.

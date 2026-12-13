@@ -590,6 +590,28 @@ fn cron_inherits_unexpected_autorestart(
     is_cron && policy == AutoRestartPolicy::Unexpected && !program_explicit && !defaults_explicit
 }
 
+/// Returns `true` when a `cron` program silently inherits a non-zero
+/// `start_secs` default.
+///
+/// A one-shot cron task that exits inside the `start_secs` window is treated as
+/// a startup failure *regardless of exit code* (even exit `0`) and retried
+/// `start_retries` times before ending in `FATAL`. Setting `start_secs: 0`
+/// (either on the program or in `program_defaults`) avoids this and silences
+/// the warning.
+fn cron_inherits_nonzero_start_secs(
+    is_cron: bool,
+    start_secs: Duration,
+    program_explicit: bool,
+    defaults_explicit: bool,
+) -> bool {
+    is_cron && !start_secs.is_zero() && !program_explicit && !defaults_explicit
+}
+
+fn parse_cron_zone(raw: &str, scope: &str) -> Result<crate::config::CronZone, ProgramError> {
+    raw.parse::<crate::config::CronZone>()
+        .map_err(|e| ProgramError::ConfigError(format!("{}: {}", scope, e)))
+}
+
 impl SupervisorConfig {
     /// Returns whether ANSI color output should be suppressed for daemon/server contexts
     /// (logging, stdout, stderr).
@@ -753,21 +775,11 @@ impl SupervisorConfig {
         // Validate every cron time zone up front (server default, program
         // defaults, and per-program overrides) so a typo fails at load time
         // instead of silently disabling the schedule.
-        if let Some(ref tz) = self.server.cron_timezone
-            && let Err(e) = tz.parse::<crate::config::CronZone>()
-        {
-            return Err(ProgramError::ConfigError(format!(
-                "server.cron_timezone: {}",
-                e
-            )));
+        if let Some(ref tz) = self.server.cron_timezone {
+            parse_cron_zone(tz, "server.cron_timezone")?;
         }
-        if let Some(ref tz) = self.program_defaults.cron_timezone
-            && let Err(e) = tz.parse::<crate::config::CronZone>()
-        {
-            return Err(ProgramError::ConfigError(format!(
-                "program_defaults.cron_timezone: {}",
-                e
-            )));
+        if let Some(ref tz) = self.program_defaults.cron_timezone {
+            parse_cron_zone(tz, "program_defaults.cron_timezone")?;
         }
         for (name, raw) in &self.programs {
             if raw.command.trim().is_empty() {
@@ -776,13 +788,8 @@ impl SupervisorConfig {
                     name
                 )));
             }
-            if let Some(ref tz) = raw.cron_timezone
-                && let Err(e) = tz.parse::<crate::config::CronZone>()
-            {
-                return Err(ProgramError::ConfigError(format!(
-                    "Program '{}' cron_timezone: {}",
-                    name, e
-                )));
+            if let Some(ref tz) = raw.cron_timezone {
+                parse_cron_zone(tz, &format!("Program '{}' cron_timezone", name))?;
             }
             let priority =
                 inherit!(raw, self.program_defaults, priority).unwrap_or(DEFAULT_PRIORITY);
@@ -1079,6 +1086,48 @@ impl SupervisorConfig {
 
             let start_secs =
                 inherit!(raw, self.program_defaults, start_secs).unwrap_or(DEFAULT_START);
+
+            if cron_inherits_nonzero_start_secs(
+                raw.cron.is_some(),
+                start_secs,
+                raw.start_secs.is_some(),
+                self.program_defaults.start_secs.is_some(),
+            ) {
+                tracing::warn!(
+                    program = %base_name,
+                    start_secs = start_secs.as_secs(),
+                    "cron-scheduled program inherits start_secs > 0 (default): a one-shot task \
+                     that exits faster is treated as a failed startup regardless of exit code \
+                     and retried until FATAL. Set `start_secs: 0` (and `start_retries: 0`) for \
+                     one-shot tasks."
+                );
+            }
+
+            // Cron time zone: program → program_defaults → server default.
+            // Only populated for programs that actually define `cron` or `cron_stop`
+            // (so changing `server.cron_timezone` on hot reload never restarts
+            // unrelated services), and `local` normalizes to `None` since both
+            // mean the daemon's local time zone.
+            let cron_timezone = if raw.cron.is_some() || raw.cron_stop.is_some() {
+                match inherit_clone!(raw, self.program_defaults, cron_timezone)
+                    .or_else(|| self.server.cron_timezone.clone())
+                {
+                    Some(raw_tz) => {
+                        let parsed = parse_cron_zone(
+                            &raw_tz,
+                            &format!("Program '{}' cron_timezone", base_name),
+                        )?;
+                        if parsed.is_local() {
+                            None
+                        } else {
+                            Some(parsed)
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
 
             let start_retries = inherit!(raw, self.program_defaults, start_retries)
                 .unwrap_or(DEFAULT_START_RETRIES);
@@ -1426,22 +1475,6 @@ impl SupervisorConfig {
 
                 let restart_file_pattern =
                     inherit_clone!(raw, self.program_defaults, restart_file_pattern);
-
-                // Cron time zone: program → program_defaults → server default.
-                // `None` keeps the implicit local-time behavior.
-                let cron_timezone = match inherit_clone!(raw, self.program_defaults, cron_timezone)
-                    .or_else(|| self.server.cron_timezone.clone())
-                {
-                    Some(raw_tz) => {
-                        Some(raw_tz.parse::<crate::config::CronZone>().map_err(|e| {
-                            ProgramError::ConfigError(format!(
-                                "Program '{}' cron_timezone: {}",
-                                base_name, e
-                            ))
-                        })?)
-                    }
-                    None => None,
-                };
 
                 let restart_signal_when_file_changed =
                     inherit!(raw, self.program_defaults, restart_signal_when_file_changed);
@@ -1872,6 +1905,60 @@ programs:
             .map(|(_, cfg)| cfg)
             .expect("program resolved");
         assert_eq!(program.autorestart, AutoRestartPolicy::Never);
+    }
+
+    #[test]
+    fn test_cron_start_secs_warning_only_for_silent_default() {
+        let one = Duration::from_secs(1);
+        let zero = Duration::ZERO;
+
+        assert!(cron_inherits_nonzero_start_secs(true, one, false, false));
+        assert!(!cron_inherits_nonzero_start_secs(true, one, true, false));
+        assert!(!cron_inherits_nonzero_start_secs(true, one, false, true));
+        assert!(!cron_inherits_nonzero_start_secs(true, zero, false, false));
+        assert!(!cron_inherits_nonzero_start_secs(false, one, false, false));
+    }
+
+    #[test]
+    fn test_cron_timezone_does_not_affect_non_cron_programs_or_local_equivalence() {
+        let base_yaml = r#"
+programs:
+  web:
+    command: "sleep 10"
+  cron_job:
+    command: "echo hi"
+    cron: "0 5 * * 0"
+"#;
+        let with_tz_yaml = r#"
+server:
+  cron_timezone: "Asia/Shanghai"
+program_defaults:
+  cron_timezone: "UTC"
+programs:
+  web:
+    command: "sleep 10"
+  cron_job:
+    command: "echo hi"
+    cron: "0 5 * * 0"
+    cron_timezone: "local"
+"#;
+        let base = SupervisorConfig::from_yaml_str(base_yaml)
+            .unwrap()
+            .resolve_programs()
+            .unwrap();
+        let updated = SupervisorConfig::from_yaml_str(with_tz_yaml)
+            .unwrap()
+            .resolve_programs()
+            .unwrap();
+
+        assert_eq!(
+            base["web"], updated["web"],
+            "non-cron programs must not change when server/defaults cron_timezone changes"
+        );
+        assert_eq!(
+            base["cron_job"], updated["cron_job"],
+            "explicit `local` must normalize to None so toggling implicit vs `local` causes no diff"
+        );
     }
 
     #[test]

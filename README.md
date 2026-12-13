@@ -462,15 +462,16 @@ metrics:
 # must be set on each program: command, args, directory, user, umask, environment,
 # depends_on, exit_codes, group, cron, cron_stop.
 #
-# Note: autorestart / start_secs / start_retries below are defaults for long-running
-# processes. One-shot `cron` jobs must override them locally (autorestart: never,
-# start_secs: 0, start_retries: 0) -- pinning them here also affects cron jobs and
-# suppresses the load-time warning.
+# Note: autostart / autorestart / start_secs / start_retries below match the
+# built-in defaults for long-running processes and are commented out so one-shot
+# `cron` jobs keep `autostart: false` and still trigger load-time warnings if
+# `autorestart` / `start_secs` are omitted. Uncommenting them globally also
+# applies to cron jobs and suppresses the warnings.
 program_defaults:
-  autostart: true
-  autorestart: unexpected
-  start_secs: 1
-  start_retries: 3
+  # autostart: true
+  # autorestart: unexpected
+  # start_secs: 1
+  # start_retries: 3
   stop_signal: "TERM"
   stop_wait_secs: 10
   priority: 50
@@ -706,7 +707,7 @@ Every field is optional and only fills the matching field of a program that does
     > fails — a broken backup/export command then repeats in a tight loop until `start_retries` is
     > exhausted. The daemon logs a warning at load time when a `cron` program inherits the default.
   - **`exit_codes`** (*list of integers*, default: `[0]`): Exit codes considered successful/normal termination.
-  - **`start_secs`** (*integer*, default: `1`): Minimum runtime in seconds before a process is considered in `RUNNING` state. A process that exits *before* this window counts as a **startup failure regardless of its exit code** — even exit `0` — so it is retried `start_retries` times and may end in `FATAL`. Use `start_secs: 0` for one-shot `cron` jobs, which are expected to finish faster than the window.
+  - **`start_secs`** (*integer*, default: `1`): Minimum runtime in seconds before a process is considered in `RUNNING` state. A process that exits *before* this window counts as a **startup failure regardless of its exit code** — even exit `0` — so it is retried `start_retries` times and may end in `FATAL`. The daemon logs a warning at load time when a `cron` program silently inherits `start_secs > 0`; set `start_secs: 0` for one-shot `cron` jobs.
   - **`start_retries`** (*integer*, default: `3`): Number of retries after a startup failure. The counter starts at 0 and resets once the process reaches `RUNNING`, so the default allows 1 start + 3 retries before entering `FATAL`. Use `0` for `cron` jobs: the next cron tick is the retry.
   - **`restart_pause_secs`** (*integer*, default: `0`): Flat wait in seconds before startup-failure retries when `> 0`; otherwise the backoff is `2^n` seconds (capped at `32`). Does not delay autorestart after `RUNNING`.
   - **`priority`** (*integer 0..999*, default: `50`): Startup/shutdown priority. Lower numbers start earlier and stop later.

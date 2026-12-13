@@ -227,6 +227,23 @@ programs:
         "program_defaults overrides the server default"
     );
 
+    // Explicit `local` overrides a global/default timezone back to local (None).
+    let yaml = r#"
+server:
+  cron_timezone: "Asia/Shanghai"
+programs:
+  local_override:
+    command: "echo c2"
+    cron: "0 5 * * 0"
+    cron_timezone: "local"
+"#;
+    let config = SupervisorConfig::from_yaml_str(yaml).expect("parse config");
+    let resolved = config.resolve_programs().expect("resolve programs");
+    assert!(
+        resolved["local_override"].cron_timezone.is_none(),
+        "explicit `local` override must win over server.cron_timezone and normalize to None"
+    );
+
     // No cron_timezone anywhere keeps the implicit local-time behavior.
     let yaml = r#"
 programs:

@@ -351,21 +351,44 @@ mod tests {
         let mut configs = HashMap::new();
         let mut cfg = ProgramConfig::new("weekly_backup", "echo 1");
         cfg.cron = Some("0 5 * * 0".to_string());
+        cfg.cron_stop = Some("0 7 * * 0".to_string());
         cfg.cron_timezone = Some("Asia/Shanghai".parse().unwrap());
         configs.insert("weekly_backup".to_string(), cfg);
 
         let table = CronTable::from_configs(&configs);
-        let entry = &table.entries[0];
-        assert_eq!(entry.zone.name(), Some("Asia/Shanghai"));
+        let start_entry = table
+            .entries
+            .iter()
+            .find(|e| !e.is_stop)
+            .expect("start entry");
+        let stop_entry = table
+            .entries
+            .iter()
+            .find(|e| e.is_stop)
+            .expect("stop entry");
+        assert_eq!(start_entry.zone.name(), Some("Asia/Shanghai"));
+        assert_eq!(stop_entry.zone.name(), Some("Asia/Shanghai"));
 
         // 05:00 Shanghai == 21:00 UTC the previous day (UTC+8, no DST).
-        let in_zone = entry.next_run.with_timezone(&chrono_tz::Asia::Shanghai);
+        let in_zone = start_entry
+            .next_run
+            .with_timezone(&chrono_tz::Asia::Shanghai);
         assert_eq!(in_zone.hour(), 5, "must fire at 05:00 Shanghai");
-        assert_eq!(entry.next_run.hour(), 21, "05:00+08:00 is 21:00Z");
+        assert_eq!(start_entry.next_run.hour(), 21, "05:00+08:00 is 21:00Z");
         assert_eq!(
-            entry.next_run.date_naive().succ_opt(),
+            start_entry.next_run.date_naive().succ_opt(),
             Some(in_zone.date_naive())
         );
+
+        let stop_in_zone = stop_entry
+            .next_run
+            .with_timezone(&chrono_tz::Asia::Shanghai);
+        assert_eq!(
+            stop_in_zone.hour(),
+            7,
+            "cron_stop must fire at 07:00 Shanghai"
+        );
+        assert_eq!(stop_entry.next_run.hour(), 23, "07:00+08:00 is 23:00Z");
 
         // Reported timestamp carries the configured zone's offset.
         assert!(

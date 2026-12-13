@@ -706,3 +706,119 @@ programs:
         "startup load and reload load must agree on relative path resolution"
     );
 }
+
+/// Regression test for commit 75dad30: reload paths (SIGHUP / web / XMLRPC)
+/// must use `load_config(..., daemon_args())` so CLI overrides survive config
+/// reloads instead of reverting to the file values.
+#[test]
+fn test_load_config_preserves_daemon_cli_overrides_across_reload() {
+    use clap::Parser;
+    use rsupervisord::daemon::{DaemonArgs, daemon_args, load_config, set_daemon_args};
+
+    let temp_dir = tempfile::tempdir().expect("create tempdir");
+    let config_path = temp_dir.path().join("rsupervisord.yaml");
+
+    let yaml = r#"
+logging:
+  level: info
+server:
+  allow_unelevated: false
+programs:
+  worker:
+    command: "echo hi"
+    autostart: false
+"#;
+    std::fs::write(&config_path, yaml).expect("write config");
+
+    let args = DaemonArgs::parse_from([
+        "supervisord",
+        "--loglevel",
+        "debug",
+        "--no-color",
+        "--worker-threads",
+        "3",
+        "--allow-unelevated",
+    ]);
+    set_daemon_args(&args);
+
+    let startup = load_config(&config_path, Some(&args)).expect("startup load");
+    // Update the file on disk with different values; reload via `daemon_args()`
+    // must keep the CLI overrides pinned.
+    let updated_yaml = r#"
+logging:
+  level: warn
+server:
+  allow_unelevated: false
+programs:
+  worker:
+    command: "echo hi2"
+    autostart: false
+"#;
+    std::fs::write(&config_path, updated_yaml).expect("rewrite config");
+
+    let reloaded = load_config(&config_path, daemon_args()).expect("reload load");
+
+    for cfg in [&startup, &reloaded] {
+        assert_eq!(
+            cfg.logging.level, "debug",
+            "--loglevel override must persist"
+        );
+        assert!(cfg.no_color, "--no-color override must persist");
+        assert_eq!(
+            cfg.worker_threads,
+            Some(3),
+            "--worker-threads override must persist"
+        );
+        assert!(
+            cfg.server.allow_unelevated,
+            "--allow-unelevated override must persist"
+        );
+    }
+}
+
+/// Changing `server.cron_timezone` on hot reload must only affect programs that
+/// actually use `cron` / `cron_stop` — running non-cron services must stay
+/// unchanged rather than being restarted.
+#[tokio::test]
+async fn test_reload_changing_server_cron_timezone_keeps_non_cron_programs_unchanged() {
+    let yaml_v1 = r#"
+programs:
+  web_service:
+    command: "sleep 10"
+    autostart: false
+  cron_job:
+    command: "echo tick"
+    cron: "0 5 * * 0"
+"#;
+    let yaml_v2 = r#"
+server:
+  cron_timezone: "Asia/Shanghai"
+programs:
+  web_service:
+    command: "sleep 10"
+    autostart: false
+  cron_job:
+    command: "echo tick"
+    cron: "0 5 * * 0"
+"#;
+
+    let cfg_v1 = SupervisorConfig::from_yaml_str(yaml_v1).expect("parse v1");
+    let cfg_v2 = SupervisorConfig::from_yaml_str(yaml_v2).expect("parse v2");
+
+    let mut manager = SupervisorManager::builder(cfg_v1).build().expect("build");
+    let handle = manager.handle();
+    let summary = handle.reload_config(cfg_v2).await.expect("reload v2");
+
+    assert!(
+        summary.unchanged.contains(&"web_service".to_string()),
+        "non-cron program must stay unchanged, summary: {:?}",
+        summary
+    );
+    assert!(
+        summary.modified.contains(&"cron_job".to_string()),
+        "cron program whose effective timezone changed must be modified, summary: {:?}",
+        summary
+    );
+
+    manager.shutdown().await.expect("shutdown");
+}

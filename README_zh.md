@@ -460,14 +460,14 @@ metrics:
 # 仅下列字段可被继承。command、args、directory、user、umask、environment、
 # depends_on、exit_codes、group、cron、cron_stop 必须逐个 program 配置。
 #
-# 注意：这里的 autorestart / start_secs / start_retries 是给常驻进程用的默认值。
-# cron 一次性任务必须在 program 上局部覆盖（autorestart: never、start_secs: 0、
-# start_retries: 0）——在这里写死全局值会连带影响 cron 任务，且会屏蔽加载期的告警。
+# 注意：这里的 autostart / autorestart / start_secs / start_retries 是给常驻进程用的内置默认值，
+# 默认保持注释，以免覆盖 `cron` 任务的隐含 `autostart: false` 或屏蔽 `autorestart` / `start_secs`
+# 的加载期告警。若在此全局取消注释，会连带影响 cron 任务并抑制相应告警。
 program_defaults:
-  autostart: true
-  autorestart: unexpected
-  start_secs: 1
-  start_retries: 3
+  # autostart: true
+  # autorestart: unexpected
+  # start_secs: 1
+  # start_retries: 3
   stop_signal: "TERM"
   stop_wait_secs: 10
   priority: 50
@@ -695,7 +695,7 @@ event_listeners:
     > 会因此紧凑循环地反复执行，直到 `start_retries` 耗尽。守护进程在加载配置时若发现 `cron` 程序
     > 继承了该默认值，会打印一条告警。
   - **`exit_codes`** (*整型列表*, 默认: `[0]`): 判定为正常退出的返回码集合。
-  - **`start_secs`** (*整型*, 默认: `1`): 启动后需持续稳定运行的秒数，达标后状态方转为 `RUNNING`。在窗口内退出会被判定为**启动失败，且不看退出码**——即使退出码为 `0` 也算——因此会按 `start_retries` 重试，并可能最终进入 `FATAL`。`cron` 一次性任务本就应当快速结束，请显式设置 `start_secs: 0`。
+  - **`start_secs`** (*整型*, 默认: `1`): 启动后需持续稳定运行的秒数，达标后状态方转为 `RUNNING`。在窗口内退出会被判定为**启动失败，且不看退出码**——即使退出码为 `0` 也算——因此会按 `start_retries` 重试，并可能最终进入 `FATAL`。守护进程在加载配置时若发现 `cron` 程序静默继承了 `start_secs > 0` 会打印一条告警；`cron` 一次性任务请显式设置 `start_secs: 0`。
   - **`start_retries`** (*整型*, 默认: `3`): 启动失败后的最大重试次数。计数从 0 开始，进程进入 `RUNNING` 后清零，因此默认允许 1 次启动 + 3 次重试，超过后进入 `FATAL`。`cron` 任务建议设为 `0`：下一次 cron 触发本身就是重试。
   - **`restart_pause_secs`** (*整型*, 默认: `0`): `> 0` 时启动失败重试前固定等待该秒数；否则退避为 `2^n` 秒（上限 `32`）。不延迟已进入 `RUNNING` 后的自动重启。
   - **`priority`** (*整型 0..999*, 默认: `50`): 启停优先级。数值越小越早启动、越晚停止。
