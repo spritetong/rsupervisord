@@ -73,6 +73,40 @@ fn get_test_ipc_path(prefix: &str) -> PathBuf {
     }
 }
 
+/// Waits until the daemon's HTTP endpoint actually accepts connections.
+/// A fixed `sleep` is not reliable on a loaded CI runner: if the listener has
+/// not bound yet, the SSE client fails once and its task silently exits.
+async fn wait_for_http(port: u16) {
+    let addr = format!("127.0.0.1:{}", port);
+    for _ in 0..100 {
+        if let Ok(stream) = tokio::net::TcpStream::connect(&addr).await {
+            drop(stream);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("HTTP endpoint {} did not become ready", addr);
+}
+
+/// Waits until an SSE handler has registered its broadcast receiver on the hub.
+/// The log pump only forwards lines while a subscriber is attached, so a
+/// producer started any earlier would have its one-shot output dropped.
+async fn wait_for_subscriber<F>(mut subscriber_count: F, stream_name: &str)
+where
+    F: FnMut() -> usize,
+{
+    for _ in 0..100 {
+        if subscriber_count() > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "SSE {} stream never subscribed to the event hub",
+        stream_name
+    );
+}
+
 #[tokio::test]
 async fn test_event_hub_dual_track_isolation() {
     let hub = EventHub::new(16, 16);
@@ -146,6 +180,7 @@ programs:
 
     let mut manager = SupervisorManager::new(&config).expect("create manager");
     let manager_handle = manager.handle();
+    let hub_handle = manager_handle.clone();
 
     let server_cancel = CancellationToken::new();
     let server = ServerEngine::new(
@@ -158,29 +193,39 @@ programs:
         let _ = server.run(server_token).await;
     });
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for_http(port).await;
 
     let endpoint = Endpoint::Tcp(format!("127.0.0.1:{}", port));
     let client = SupervisorClient::new(endpoint, None);
 
-    // Spawn event listener
+    // Spawn event listener. Surface stream failures instead of swallowing them,
+    // so a broken SSE handshake is reported rather than looking like a missing event.
     let received_events = Arc::new(Mutex::new(Vec::<SystemEvent>::new()));
     let events_collector = received_events.clone();
+    let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let stream_error_collector = stream_error.clone();
     let client_for_events = client.clone();
 
     let listener_task = tokio::spawn(async move {
-        let _ = client_for_events
+        if let Err(e) = client_for_events
             .stream_events(|line| {
                 if let Ok(evt) = serde_json::from_str::<SystemEvent>(line) {
                     let mut list = events_collector.lock();
                     list.push(evt);
                 }
             })
-            .await;
+            .await
+        {
+            *stream_error_collector.lock() = Some(e.to_string());
+        }
     });
 
-    // Give SSE connection time to establish
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for the subscription to be live before producing any events.
+    wait_for_subscriber(
+        || hub_handle.event_hub().system_subscriber_count(),
+        "system events",
+    )
+    .await;
 
     // Start program
     let _ = client
@@ -211,8 +256,9 @@ programs:
     }
     assert!(
         started_found,
-        "Expected StateChanged event for sse_worker, got: {:?}",
-        *received_events.lock()
+        "Expected StateChanged event for sse_worker, got: {:?}; stream error: {:?}",
+        *received_events.lock(),
+        *stream_error.lock()
     );
 
     // Stop program
@@ -239,8 +285,9 @@ programs:
     }
     assert!(
         stopped_found,
-        "Expected StateChanged Stopped event for sse_worker, got: {:?}",
-        *received_events.lock()
+        "Expected StateChanged Stopped event for sse_worker, got: {:?}; stream error: {:?}",
+        *received_events.lock(),
+        *stream_error.lock()
     );
 
     listener_task.abort();
@@ -283,6 +330,7 @@ programs:
 
     let mut manager = SupervisorManager::new(&config).expect("create manager");
     let manager_handle = manager.handle();
+    let hub_handle = manager_handle.clone();
 
     let server_cancel = CancellationToken::new();
     let server = ServerEngine::new(
@@ -295,27 +343,35 @@ programs:
         let _ = server.run(server_token).await;
     });
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for_http(port).await;
 
     let endpoint = Endpoint::Tcp(format!("127.0.0.1:{}", port));
     let client = SupervisorClient::new(endpoint, None);
 
     let received_logs = Arc::new(Mutex::new(Vec::<LogEntry>::new()));
     let logs_collector = received_logs.clone();
+    let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let stream_error_collector = stream_error.clone();
     let client_for_logs = client.clone();
 
     let listener_task = tokio::spawn(async move {
-        let _ = client_for_logs
+        if let Err(e) = client_for_logs
             .stream_all_logs(|line| {
                 if let Ok(entry) = serde_json::from_str::<LogEntry>(line) {
                     let mut list = logs_collector.lock();
                     list.push(entry);
                 }
             })
-            .await;
+            .await
+        {
+            *stream_error_collector.lock() = Some(e.to_string());
+        }
     });
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The worker prints the marker line exactly once at startup. The log pump
+    // drops lines when no subscriber is attached, so do not start it until the
+    // SSE handler has actually subscribed to the hub.
+    wait_for_subscriber(|| hub_handle.event_hub().log_subscriber_count(), "all logs").await;
 
     // Start program to emit logs
     let _ = client
@@ -340,8 +396,9 @@ programs:
     }
     assert!(
         log_found,
-        "Expected aggregated log entry from logger_a, got: {:?}",
-        *received_logs.lock()
+        "Expected aggregated log entry from logger_a, got: {:?}; stream error: {:?}",
+        *received_logs.lock(),
+        *stream_error.lock()
     );
 
     listener_task.abort();
@@ -396,7 +453,7 @@ programs:
         let _ = server.run(server_token).await;
     });
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait_for_http(port).await;
 
     let connect_stream = || async {
         for _ in 0..40 {
