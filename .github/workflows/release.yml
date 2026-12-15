@@ -123,9 +123,10 @@ jobs:
 
       # UPX is a cross-compressor: the amd64 host build packs aarch64 ELF just
       # fine (official note: all UPX builds handle all executable formats).
-      # The binary is packed in place on the host after `cross` wrote it to
-      # target/, so the packaging step below archives the compressed files and
-      # the checksums cover them. Pin the version for reproducible releases.
+      # Only *copies* are packed, into a separate `-upx` archive below, so the
+      # plain aarch64-musl archive keeps uncompressed binaries as a fallback:
+      # UPX unpacks into executable memory at runtime, which hardened kernels
+      # and some OpenWrt configs may block. Pin the version for reproducibility.
       # TODO: switch to `--zstd` once UPX 5.3.2 is released; it is currently
       # only in the devel branch and decompresses much faster than LZMA.
       - name: Install UPX
@@ -138,13 +139,6 @@ jobs:
           tar -xf upx.tar.xz
           sudo install -m 0755 "upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
           upx --version
-
-      - name: Compress binaries with UPX
-        if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: |
-          BIN_DIR="target/${{ matrix.target }}/release"
-          upx --lzma -9 "$BIN_DIR/supervisord" "$BIN_DIR/supervisorctl"
-          ls -lh "$BIN_DIR/supervisord" "$BIN_DIR/supervisorctl"
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -161,6 +155,26 @@ jobs:
           elif command -v shasum >/dev/null 2>&1; then
             shasum -a 256 "${ARCHIVE_NAME}.tar.xz" > "${ARCHIVE_NAME}.tar.xz.sha256"
           fi
+
+      # Separate opt-in archive for size-constrained devices. Pack copies only:
+      # the step above already archived the untouched binaries.
+      - name: Package UPX archive (aarch64 musl)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          TAG="${GITHUB_REF_NAME:-latest}"
+          ARCHIVE_NAME="rsupervisord-${TAG}-${{ matrix.target }}-upx"
+          BIN_DIR="target/${{ matrix.target }}/release"
+          mkdir -p "${ARCHIVE_NAME}"
+          cp "${BIN_DIR}/supervisord" "${BIN_DIR}/supervisorctl" "${ARCHIVE_NAME}/"
+          upx --lzma --best "${ARCHIVE_NAME}/supervisord" "${ARCHIVE_NAME}/supervisorctl"
+          cp README.md README_zh.md LICENSE config-example.yaml "${ARCHIVE_NAME}/"
+          tar -cJf "${ARCHIVE_NAME}.tar.xz" "${ARCHIVE_NAME}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${ARCHIVE_NAME}.tar.xz" > "${ARCHIVE_NAME}.tar.xz.sha256"
+          elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "${ARCHIVE_NAME}.tar.xz" > "${ARCHIVE_NAME}.tar.xz.sha256"
+          fi
+          ls -lh "${ARCHIVE_NAME}.tar.xz"
 
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
